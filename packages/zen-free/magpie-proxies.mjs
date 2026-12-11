@@ -330,6 +330,47 @@ export function bindAccountProxies(magpieDir, bindings, pluginProviderId = "open
   return true;
 }
 
+export function unbindAccountProxies(magpieDir, accountNames, pluginProviderId = "opencode-zen-free") {
+  if (!magpieDir || !Array.isArray(accountNames) || accountNames.length === 0) return false;
+  const providersPath = join(magpieDir, "providers.json");
+  if (!existsSync(providersPath)) return false;
+  const parsed = parseJsonObject(readFileSync(providersPath, "utf8"));
+  if (!parsed) {
+    throw new Error(`${providersPath} cannot be parsed as JSON; refusing to overwrite`);
+  }
+  if (!Array.isArray(parsed.providers)) return false;
+  const magpieProviderId = resolveMagpieProviderId(parsed, pluginProviderId);
+  const entry = parsed.providers.find((item) => item?.id === magpieProviderId);
+  if (!entry || !isObjectRecord(entry.accountProxies)) return false;
+
+  const removeSet = new Set(
+    accountNames.map((name) => String(name ?? "").trim().toLowerCase()).filter(Boolean),
+  );
+  if (removeSet.size === 0) return false;
+
+  let changed = false;
+  const nextProxies = {};
+  for (const [user, value] of Object.entries(entry.accountProxies)) {
+    const key = String(user).trim().toLowerCase();
+    const proxy = typeof value === "string" ? value.trim() : "";
+    if (!key || !proxy) continue;
+    if (removeSet.has(key)) {
+      changed = true;
+      continue;
+    }
+    nextProxies[key] = proxy;
+  }
+  if (!changed) return false;
+
+  if (Object.keys(nextProxies).length > 0) {
+    entry.accountProxies = nextProxies;
+  } else {
+    delete entry.accountProxies;
+  }
+  writeJsonDurableWithBackup(providersPath, parsed);
+  return true;
+}
+
 export function authAccountName(auth) {
   if (!isObjectRecord(auth)) return "";
   for (const candidate of [auth.accountId, auth.metadata?.email, auth.metadata?.name, auth.email]) {
@@ -579,6 +620,56 @@ export async function persistExtraAccounts({ magpieDir, client, isMagpieHost, pl
   if (viaDisk.length > 0) {
     await writeExtraAccountsDirect(magpieDir, viaDisk);
   }
+}
+
+async function removeAccountsDirect(magpieDir, slotKeys) {
+  if (!magpieDir || slotKeys.length === 0) return;
+  const authPath = join(magpieDir, "plugin-auth.json");
+  if (!existsSync(authPath)) return;
+  await withFileLock(`${authPath}.lock`, async () => {
+    if (!existsSync(authPath)) return;
+    const parsed = parseJsonObject(readFileSync(authPath, "utf8"));
+    if (!parsed) {
+      throw new Error(`${authPath} cannot be parsed as JSON; refusing to overwrite`);
+    }
+    let changed = false;
+    for (const slotKey of slotKeys) {
+      if (Object.prototype.hasOwnProperty.call(parsed, slotKey)) {
+        delete parsed[slotKey];
+        changed = true;
+      }
+    }
+    if (changed) writeJsonDurableWithBackup(authPath, parsed);
+  });
+}
+
+export async function removeAccountsFromMagpie({
+  magpieDir,
+  client,
+  isMagpieHost = false,
+  pluginProviderId = "opencode-zen-free",
+  currentSlot = "",
+  slotKeys = [],
+}) {
+  const uniqueKeys = [...new Set((slotKeys ?? []).map((k) => String(k ?? "").trim()).filter(Boolean))];
+  if (uniqueKeys.length === 0) return 0;
+  const viaClient = [];
+  const viaDisk = [];
+  for (const slotKey of uniqueKeys) {
+    const canUseClient =
+      isMagpieHost &&
+      typeof client?.auth?.remove === "function" &&
+      (slotKey !== pluginProviderId || slotKey === currentSlot);
+    if (canUseClient) viaClient.push(slotKey);
+    else viaDisk.push(slotKey);
+  }
+  for (const slotKey of viaClient) {
+    await client.auth.remove({ path: { id: slotKey } });
+  }
+  if (viaDisk.length > 0) {
+    await removeAccountsDirect(magpieDir, viaDisk);
+  }
+  return uniqueKeys.length;
 }
 
 export async function syncProxyAccounts({
