@@ -75,16 +75,9 @@ test("reads today's and the last 30 days' tokens per account and model", () => {
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.deepEqual(windows, [
       {
-        name: "Today · mimo-v2.6-flash",
-        amount: 245,
-        limit: 245,
-        unit: "tokens",
-        aside: true,
-      },
-      {
-        name: "Today · deepseek-v4.1-flash",
-        amount: 210,
-        limit: 1310,
+        name: "Today",
+        amount: 455,
+        limit: 1555,
         unit: "tokens",
         aside: true,
       },
@@ -94,7 +87,7 @@ test("reads today's and the last 30 days' tokens per account and model", () => {
   }
 });
 
-test("one model used today is one counted row, ready for the all-accounts strip", () => {
+test("one account is one counted row, ready for the all-accounts strip", () => {
   clearUsageStatsCache();
   const dir = makeDir([
     line({ in: 10_000, out: 72 }),
@@ -109,7 +102,7 @@ test("one model used today is one counted row, ready for the all-accounts strip"
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.equal(windows.length, 1);
     assert.deepEqual(windows[0], {
-      name: "Today · deepseek-v4.1-flash",
+      name: "Today",
       amount: 10_072,
       limit: 30_172,
       unit: "tokens",
@@ -202,13 +195,10 @@ test("the usage card includes the account's counted token rows", async () => {
       accountId: ACCOUNT,
       metadata: { name: ACCOUNT },
     }));
-    assert.equal(usage.windows.length, 2);
-    assert.equal(usage.windows[0].name, "Today · mimo-v2.6-flash");
-    assert.equal(usage.windows[0].amount, 240);
-    assert.equal(usage.windows[0].limit, 240);
-    assert.equal(usage.windows[1].name, "Today · deepseek-v4.1-flash");
-    assert.equal(usage.windows[1].amount, 150);
-    assert.equal(usage.windows[1].limit, 150);
+    assert.equal(usage.windows.length, 1);
+    assert.equal(usage.windows[0].name, "Today");
+    assert.equal(usage.windows[0].amount, 390);
+    assert.equal(usage.windows[0].limit, 390);
     assert.equal(usage.plan, "OpenCode Zen Free");
   } finally {
     rmSync(dir, { recursive: true, force: true });
