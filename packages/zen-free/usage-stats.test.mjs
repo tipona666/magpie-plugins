@@ -114,7 +114,33 @@ test("one account is one counted row, ready for the all-accounts strip", () => {
   }
 });
 
-test("an account with no calls today still gets a zero row", () => {
+test("an account with no calls today keeps a zero counted row when it has history", () => {
+  clearUsageStatsCache();
+  const dir = makeDir([line({ t: localStamp("2026-11-20", 12), in: 100, out: 20 })]);
+  try {
+    const stats = readAccountTokenUsage(dir, ACCOUNT, {
+      now: NOW,
+      provider: "opencode-zen-free",
+    });
+    assert.ok(stats);
+    assert.equal(stats.today.total, 0);
+    assert.equal(stats.days.total, 120);
+    const windows = tokenUsageWindows(stats, { now: NOW });
+    assert.deepEqual(windows, [
+      {
+        name: "Today",
+        amount: 0,
+        limit: 120,
+        unit: "tokens",
+        aside: true,
+      },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an account with no calls ever still gets a zero text row", () => {
   clearUsageStatsCache();
   const dir = makeDir([line({ in: 100, out: 20 })]);
   try {
