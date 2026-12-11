@@ -667,3 +667,111 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(readZenFreeAccounts(dir).length, 0);
   assert.deepEqual(readAccountProxies(dir).accountProxies, {});
 });
+
+test("Clash subscriptions enforce strict 1-to-1 unique node allocation across max-slot increases, refreshes, and node drops/recoveries", async (t) => {
+  const dir = makeMagpieDir(t, { settings: { proxies: [] } });
+  const host = makeFakeHost(dir);
+
+  const zenServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "big-pickle" }] }));
+  });
+  zenServer.listen(0, "127.0.0.1");
+  await once(zenServer, "listening");
+  t.after(() => {
+    zenServer.closeAllConnections();
+    zenServer.close();
+  });
+
+  const p1 = await startHttpProxy(t);
+  const p2 = await startHttpProxy(t);
+  const p3 = await startHttpProxy(t);
+  const p4 = await startHttpProxy(t);
+  let activeNodes = [
+    { name: "N1", port: p1 },
+    { name: "N2", port: p2 },
+    { name: "N3", port: p3 },
+    { name: "N4", port: p4 },
+  ];
+
+  const subServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/yaml; charset=utf-8" });
+    res.end(
+      [
+        "proxies:",
+        ...activeNodes.map((n) => `  - { name: "${n.name}", type: http, server: 127.0.0.1, port: ${n.port} }`),
+      ].join("\n"),
+    );
+  });
+  subServer.listen(0, "127.0.0.1");
+  await once(subServer, "listening");
+  t.after(() => {
+    subServer.closeAllConnections();
+    subServer.close();
+  });
+
+  const subUrl = `http://127.0.0.1:${subServer.address().port}/sub`;
+  const hooks = await ZenFreePlugin(host.input, {
+    baseURL: `http://127.0.0.1:${zenServer.address().port}/v1`,
+    disableClashScheduler: true,
+    probeTimeoutMs: 2_000,
+  });
+
+  // 1. Start with 4 healthy nodes & slotCount=4 -> 4 unique accounts
+  const imp = await hooks.auth.methods[3].authorize({
+    url: subUrl,
+    name: "UniquePool",
+    slotCount: "4",
+    filter: "",
+    rotateEveryMin: "60",
+  });
+  assert.equal(imp.type, "success");
+  host.savePrimary("opencode-zen-free", imp);
+  const subId = readClashSubscriptions(dir)[0].id;
+  assert.equal(readZenFreeAccounts(dir).length, 4);
+  const bound1 = Object.values(readAccountProxies(dir).accountProxies);
+  assert.equal(new Set(bound1).size, 4, "every slot must bind a unique proxy node");
+
+  // 2. Increase max slotCount to 30 while only 4 healthy nodes exist -> saves slotCount=30, keeps 4 unique accounts!
+  const raise = await hooks.auth.methods[4].authorize({
+    subId,
+    operation: "edit",
+    name: "",
+    slotCount: "30",
+    filter: "",
+    rotateEveryMin: "",
+  });
+  assert.equal(raise.type, "success");
+  assert.equal(readClashSubscriptions(dir)[0].slotCount, 30);
+  assert.equal(readZenFreeAccounts(dir).length, 4, "must NOT create duplicate-node accounts beyond healthy count");
+  assert.equal(new Set(Object.values(readAccountProxies(dir).accountProxies)).size, 4);
+
+  // 3. Subscription drops from 4 -> 2 healthy nodes on refresh -> prunes #03 & #04 to preserve 1-to-1 uniqueness!
+  activeNodes = [
+    { name: "N1", port: p1 },
+    { name: "N2", port: p2 },
+  ];
+  const refShrink = await hooks.auth.action(
+    async () => readZenFreeAccounts(dir)[0].auth,
+    {},
+    { id: "refresh-clash" },
+  );
+  assert.match(refShrink.messages.zh, /已裁剪 2 个多余槽位/);
+  assert.equal(readZenFreeAccounts(dir).length, 2, "excess slots must be pruned when healthy nodes drop");
+  const boundAfterDrop = Object.values(readAccountProxies(dir).accountProxies);
+  assert.equal(boundAfterDrop.length, 2);
+  assert.equal(new Set(boundAfterDrop).size, 2, "never reuse one node across multiple slots");
+
+  // 4. Subscription recovers to 4 healthy nodes on next refresh -> automatically expands back up to 4 (within slotCount=30)!
+  activeNodes = [
+    { name: "N1", port: p1 },
+    { name: "N2", port: p2 },
+    { name: "N3", port: p3 },
+    { name: "N4", port: p4 },
+  ];
+  await hooks.auth.action(async () => readZenFreeAccounts(dir)[0].auth, {}, { id: "refresh-clash" });
+  assert.equal(readZenFreeAccounts(dir).length, 4, "should automatically expand up to min(slotCount, healthyNodes)");
+  const boundAfterRecover = Object.values(readAccountProxies(dir).accountProxies);
+  assert.equal(boundAfterRecover.length, 4);
+  assert.equal(new Set(boundAfterRecover).size, 4, "all 4 recovered slots must bind 4 unique proxy nodes");
+});

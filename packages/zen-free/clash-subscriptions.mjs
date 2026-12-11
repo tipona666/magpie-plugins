@@ -1228,9 +1228,11 @@ function clampInt(raw, fallback, min, max) {
 
 function selectNodesForRound(healthyNodes, slotCount, cursor) {
   if (healthyNodes.length === 0 || slotCount <= 0) return [];
+  // Strict 1-to-1 invariant: never assign the same proxy node to multiple slots.
+  const count = Math.min(slotCount, healthyNodes.length);
   const start = ((cursor % healthyNodes.length) + healthyNodes.length) % healthyNodes.length;
   const picked = [];
-  for (let i = 0; i < slotCount; i++) {
+  for (let i = 0; i < count; i++) {
     picked.push(healthyNodes[(start + i) % healthyNodes.length]);
   }
   return picked;
@@ -1736,6 +1738,7 @@ export async function rotateClashSubscriptions({
   subscriptionId = "",
   client,
   isMagpieHost = false,
+  currentSlot = "",
   pluginProviderId = "opencode-zen-free",
   now = Date.now(),
 }) {
@@ -1758,11 +1761,8 @@ export async function rotateClashSubscriptions({
       details.push({ id: sub.id, name: sub.name, rotated: 0, healthyCount: 0, note: "无可用节点" });
       continue;
     }
-    const existingSlotCount = Array.isArray(sub.slots) && sub.slots.length > 0 ? sub.slots.length : 0;
-    const activeCount = Math.min(
-      Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT),
-      Math.max(existingSlotCount, Math.min(Number(sub.slotCount) || DEFAULT_SLOT_COUNT, healthyNodes.length)),
-    );
+    const desiredSlots = Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT);
+    const activeCount = Math.min(desiredSlots, healthyNodes.length);
     const currentCursor = Number.isInteger(sub.cursor) ? sub.cursor : 0;
     const step = healthyNodes.length > activeCount ? activeCount : 1;
     const nextCursor = healthyNodes.length > 1 ? (currentCursor + step) % healthyNodes.length : 0;
@@ -1774,6 +1774,8 @@ export async function rotateClashSubscriptions({
       pickedNodes: picked,
       client,
       isMagpieHost,
+      currentSlot,
+      pruneExcess: true,
       pluginProviderId,
       now,
     });
@@ -1790,6 +1792,7 @@ export async function rotateClashSubscriptions({
       id: sub.id,
       name: sub.name,
       rotated: applied.slots.length,
+      removed: applied.removed,
       healthyCount: healthyNodes.length,
       cursor: nextCursor,
       sampleNodes: applied.slots.slice(0, 3).map((s) => s.nodeName),
@@ -1817,6 +1820,7 @@ export async function refreshClashSubscriptions({
   baseURL = "https://opencode.ai/inference/v1",
   client,
   isMagpieHost = false,
+  currentSlot = "",
   pluginProviderId = "opencode-zen-free",
   signal,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
@@ -1870,8 +1874,7 @@ export async function refreshClashSubscriptions({
       }
 
       const desiredSlots = Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT);
-      const existingSlotCount = Array.isArray(sub.slots) ? sub.slots.length : 0;
-      const activeCount = Math.min(desiredSlots, Math.max(existingSlotCount, healthyNodes.length));
+      const activeCount = Math.min(desiredSlots, healthyNodes.length);
       const nextCursor = Number.isInteger(sub.cursor) ? sub.cursor % healthyNodes.length : 0;
       const picked = selectNodesForRound(healthyNodes, activeCount, nextCursor);
 
@@ -1893,6 +1896,8 @@ export async function refreshClashSubscriptions({
         pickedNodes: picked,
         client,
         isMagpieHost,
+        currentSlot,
+        pruneExcess: true,
         pluginProviderId,
         now,
       });
@@ -1905,6 +1910,7 @@ export async function refreshClashSubscriptions({
         healthyCount: healthyNodes.length,
         probedCount: probed.length,
         activeSlots: applied.slots.length,
+        removed: applied.removed,
         expire: draftSub.userinfo?.expire ?? 0,
       });
     } catch (error) {
