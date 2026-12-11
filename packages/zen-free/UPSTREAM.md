@@ -16,12 +16,12 @@
 
 | 文件 | 状态 | 说明 |
 | --- | --- | --- |
-| `magpie-proxies.mjs` | 新增 | 读取 Magpie `settings.json` 代理列表、写入 `providers.json` 的 `accountProxies`、账号命名与去重（`sameZenFreeAccount`）、以及批量代理账号同步（`syncProxyAccounts`）。 |
-| `provider.mjs` | 修改 | 移除 `auth.single: true`；新增两种免密钥登录方式（单选代理 + 按代理列表一键批量生成）；新增 `auth.same`、卡片实时代理展示及 `sync-proxies` 卡片操作；按账号作用域隔离 `sessionID`。 |
-| `package.json` | 修改 | 包名改为 `@tipona666/opencode-zen-free-auth`，在 `files` 中加入 `magpie-proxies.mjs` 与 `UPSTREAM.md`，并补充 `upstream` 溯源字段。 |
-| `keyless.test.mjs` | 修改 | 适配多账号免密钥登录方式的断言（无 `single: true`，双 `keyless` 登录方式）。 |
-| `multi-account.test.mjs` | 新增 | 覆盖多账号、单选/批量代理绑定、卡片同步、凭据脱敏与按账号会话隔离的单元测试。 |
-| `README.md` | 修改 | 补充中文说明、多账号与代理绑定用法及上游来源标注。 |
+| `magpie-proxies.mjs` | 新增 | 读取 Magpie `settings.json` 代理列表、写入 `providers.json` 的 `accountProxies`、账号命名与去重（`sameZenFreeAccount`）、批量代理账号同步（`syncProxyAccounts`），以及外部文件/字符串代理多格式解析与导入（`parseImportedProxies`、`readExternalProxySource`、`importExternalProxies`，不修改全局代理）。 |
+| `provider.mjs` | 修改 | 移除 `auth.single: true`；新增三种免密钥登录方式（单选代理 + 按代理列表一键批量生成 + 从外部文件/文本直接导入）；新增原生 `auth.import` / `auth.importFrom(s)`、`auth.same`、卡片实时代理展示及 `sync-proxies` 卡片操作；新增多账号共享模型发现协调器（`discoverForAccount`，错峰探测 + 健康代理优先 + 辅助数据宽限/缓存 + 硬超时预算）；按账号作用域隔离 `sessionID`。 |
+| `package.json` | 修改 | 包名改为 `@tipona666/opencode-zen-free-auth`，版本号 `0.3.0`，在 `files` 中加入 `magpie-proxies.mjs` 与 `UPSTREAM.md`，并补充 `upstream` 溯源字段。 |
+| `keyless.test.mjs` | 修改 | 适配多账号免密钥登录方式的断言（无 `single: true`，三种 `keyless` 登录方式与 `auth.import` 导出）。 |
+| `multi-account.test.mjs` | 新增 | 覆盖多账号、单选/批量代理绑定、外部文件/字符串解析与导入、原生 `auth.import`、多账号共享模型发现（含 AsyncLocalStorage 故障转移与硬预算超时回退）、卡片同步、凭据脱敏与按账号会话隔离的单元测试。 |
+| `README.md` | 修改 | 补充中文说明、多账号与代理绑定、外部代理导入格式、多账号模型发现优化及上游来源标注。 |
 | `models.mjs`、`stream.mjs`、`tool-response.mjs`、`opencode.mjs`、`opencode2.mjs`、`index.mjs` | 未改动 | 与上游 `b2116249fa2b843a919626d4f7477f96e194b24f` 保持完全一致，便于直接覆盖升级。 |
 
 ## 如何检查与回归合并上游变更

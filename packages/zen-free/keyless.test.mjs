@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { ZenFreePlugin } from "./index.mjs";
 
-test("Zen Free declares keyless multi-account methods without changing bare authorize", async () => {
+test("Zen Free declares keyless multi-account methods and file import without changing bare authorize", async () => {
   const hooks = await ZenFreePlugin({
     client: {
       auth: {
@@ -12,9 +12,11 @@ test("Zen Free declares keyless multi-account methods without changing bare auth
     },
   });
   expect(hooks.auth.single).toBeUndefined();
-  expect(hooks.auth.methods.length).toBe(2);
+  expect(hooks.auth.methods.length).toBe(3);
   expect(hooks.auth.methods[0].keyless).toBe(true);
   expect(hooks.auth.methods[1].keyless).toBe(true);
+  expect(hooks.auth.methods[2].keyless).toBe(true);
+  expect(typeof hooks.auth.import).toBe("function");
   expect(await hooks.auth.methods[0].authorize({})).toEqual({ type: "success", key: "public" });
   expect(await hooks.auth.methods[0].authorize({ key: "personal-fixture" })).toEqual({
     type: "success",

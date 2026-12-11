@@ -22,7 +22,9 @@ import {
   bindAccountProxies,
   buildAccountAuth,
   describeAccountProxy,
+  importExternalProxies,
   normalizeCustomProxyUrl,
+  readExternalProxySource,
   readMagpieProxies,
   readZenFreeAccounts,
   resolveMagpieDir,
@@ -245,8 +247,8 @@ function requirePublic(auth) {
   }
 }
 
-async function readRemote(url, json, headers, callerSignal) {
-  const timeout = AbortSignal.timeout(15000);
+async function readRemote(url, json, headers, callerSignal, timeoutMs = 15000) {
+  const timeout = AbortSignal.timeout(timeoutMs);
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
   const response = await fetch(url, { headers, signal });
   if (!response.ok) {
@@ -954,6 +956,48 @@ async function server(_input, options = {}) {
       ],
     },
   ];
+  const externalImportPromptStatic = [
+    {
+      type: "text",
+      key: "source",
+      message: "Proxy file path (.txt/.json) or proxy list string",
+      placeholder: "~/proxies.txt or http://1.2.3.4:8080, socks5://...",
+    },
+  ];
+
+  const listingTimeoutMs =
+    Number.isFinite(options.listingTimeoutMs) && options.listingTimeoutMs > 0
+      ? options.listingTimeoutMs
+      : 4_500;
+  const auxTimeoutMs =
+    Number.isFinite(options.auxTimeoutMs) && options.auxTimeoutMs > 0 ? options.auxTimeoutMs : 4_000;
+  const auxGraceMs =
+    Number.isFinite(options.auxGraceMs) && options.auxGraceMs >= 0 ? options.auxGraceMs : 1_200;
+  const auxCacheMs =
+    Number.isFinite(options.auxCacheMs) && options.auxCacheMs >= 0
+      ? options.auxCacheMs
+      : 30 * 60_000;
+  const discoveryShareMs =
+    Number.isFinite(options.discoveryShareMs) && options.discoveryShareMs >= 0
+      ? options.discoveryShareMs
+      : 60_000;
+  const maxConcurrentProbes =
+    Number.isInteger(options.maxConcurrentProbes) && options.maxConcurrentProbes > 0
+      ? options.maxConcurrentProbes
+      : 4;
+  const maxTotalProbes =
+    Number.isInteger(options.maxTotalProbes) && options.maxTotalProbes > 0
+      ? options.maxTotalProbes
+      : 20;
+  const burstBudgetMs =
+    Number.isFinite(options.burstBudgetMs) && options.burstBudgetMs > 0
+      ? options.burstBudgetMs
+      : 8_500;
+  const probeStaggerMs =
+    Number.isFinite(options.probeStaggerMs) && options.probeStaggerMs >= 0
+      ? options.probeStaggerMs
+      : 200;
+
   let known = buildModels(
     Object.keys(bootstrapProvider.models),
     bootstrapProvider,
@@ -964,6 +1008,9 @@ async function server(_input, options = {}) {
   let protocols = { ...bootstrapProtocols };
   let listed = false;
   let listedAt = 0;
+  let auxFetchedAt = 0;
+  let lastHealthyScope = "";
+  let sharedBurst = null;
   // OpenCode's latest version, asked of its updater when the base is
   // Zen's own (or a versionURL is given), never from a test's fixture.
   const versionURL =
@@ -982,28 +1029,147 @@ async function server(_input, options = {}) {
     return versionAsk;
   }
 
-  async function discover(signal) {
+  function cloneModelMap(map) {
+    const out = { ...map };
+    if (map?.[Symbol.for("magpie.fellBack")]) out[Symbol.for("magpie.fellBack")] = true;
+    return out;
+  }
+
+  function waitWithAbort(ms, signals) {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        for (const sig of signals) sig?.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      timer.unref?.();
+      for (const sig of signals) {
+        if (sig?.aborted) {
+          done();
+          return;
+        }
+        sig?.addEventListener("abort", done, { once: true });
+      }
+    });
+  }
+
+  function raceCallerSignal(promise, callerSignal) {
+    if (!callerSignal) return promise;
+    if (callerSignal.aborted) return Promise.reject(callerSignal.reason);
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(callerSignal.reason);
+      callerSignal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          callerSignal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          callerSignal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  async function discover(signal, { burstMode = false } = {}) {
+    const activeVersion = burstMode ? version : await currentVersion();
     const headers = {
       authorization: "Bearer public",
-      "user-agent": userAgent(await currentVersion()),
+      "user-agent": userAgent(activeVersion),
       "x-opencode-client": "cli",
     };
-    const [listing, catalog, docs] = await Promise.allSettled([
-      readRemote(`${baseURL}/models`, true, headers, signal),
-      readRemote(catalogURL, true, undefined, signal),
-      readRemote(docsURL, false, undefined, signal),
-    ]);
+
+    let listing;
+    let catalog;
+    let docs;
+    if (burstMode) {
+      const needAux = !auxFetchedAt || Date.now() - auxFetchedAt >= auxCacheMs;
+      const auxController = new AbortController();
+      const auxSignal = signal
+        ? AbortSignal.any([signal, auxController.signal])
+        : auxController.signal;
+      const listingPromise = readRemote(
+        `${baseURL}/models`,
+        true,
+        headers,
+        signal,
+        listingTimeoutMs,
+      ).then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason }),
+      );
+      const catalogPromise = needAux
+        ? readRemote(catalogURL, true, undefined, auxSignal, auxTimeoutMs).then(
+            (value) => ({ status: "fulfilled", value }),
+            (reason) => ({ status: "rejected", reason }),
+          )
+        : Promise.resolve({ status: "fulfilled", value: { opencode: metadata } });
+      const docsPromise = needAux
+        ? readRemote(docsURL, false, undefined, auxSignal, auxTimeoutMs).then(
+            (value) => ({ status: "fulfilled", value }),
+            (reason) => ({ status: "rejected", reason }),
+          )
+        : Promise.resolve({ status: "skipped" });
+
+      listing = await listingPromise;
+      if (listing.status !== "fulfilled" || !Array.isArray(listing.value?.data)) {
+        // Dead/broken proxy: abort auxiliary downloads immediately so failover is instant.
+        auxController.abort();
+        await Promise.allSettled([catalogPromise, docsPromise]);
+        signal?.throwIfAborted();
+        const fallback = { ...known };
+        fallback[Symbol.for("magpie.fellBack")] = true;
+        return fallback;
+      }
+
+      if (needAux) {
+        let graceTimer;
+        if (auxGraceMs > 0) {
+          graceTimer = setTimeout(() => auxController.abort(), auxGraceMs);
+          graceTimer.unref?.();
+        } else {
+          auxController.abort();
+        }
+        try {
+          [catalog, docs] = await Promise.all([catalogPromise, docsPromise]);
+        } finally {
+          clearTimeout(graceTimer);
+        }
+      } else {
+        catalog = { status: "fulfilled", value: { opencode: metadata } };
+        docs = { status: "skipped" };
+      }
+      // Refresh OpenCode version in the background through this confirmed healthy proxy.
+      void currentVersion();
+    } else {
+      [listing, catalog, docs] = await Promise.allSettled([
+        readRemote(`${baseURL}/models`, true, headers, signal, listingTimeoutMs),
+        readRemote(catalogURL, true, undefined, signal, auxTimeoutMs),
+        readRemote(docsURL, false, undefined, signal, auxTimeoutMs),
+      ]);
+    }
+
     signal?.throwIfAborted();
     let partial = false;
+    let gotCatalog = false;
     if (catalog.status === "fulfilled" && catalog.value?.opencode?.models) {
       metadata = catalog.value.opencode;
+      gotCatalog = true;
     } else {
       partial = true;
     }
-    if (docs.status === "fulfilled" && Object.keys(parseProtocolDocs(docs.value)).length) {
+    if (docs.status === "skipped") {
+      // Cached auxiliary protocols are still fresh.
+    } else if (docs.status === "fulfilled" && Object.keys(parseProtocolDocs(docs.value)).length) {
       protocols = { ...bootstrapProtocols, ...parseProtocolDocs(docs.value) };
     } else {
       partial = true;
+    }
+    if (gotCatalog && docs.status !== "skipped") {
+      auxFetchedAt = Date.now();
     }
     if (listing.status !== "fulfilled" || !Array.isArray(listing.value?.data)) {
       // Zen's list unread: the last one is kept, less what the catalog
@@ -1044,6 +1210,142 @@ async function server(_input, options = {}) {
     return discovered;
   }
 
+  // Zen Free's catalog is public and identical across all accounts. When
+  // Magpie lists 20+ proxy-bound accounts in parallel, share one coordinated
+  // discovery burst (staggered probes with failover across healthy proxies)
+  // and reuse recent live results across distinct accounts so slow proxies
+  // never trigger 60+ concurrent fetches or context deadline exceeded errors.
+  async function discoverForAccount(accountScope, callerSignal, { refresh = false } = {}) {
+    callerSignal?.throwIfAborted();
+    if (accountScope && !refresh && listed && Date.now() - listedAt < discoveryShareMs) {
+      return cloneModelMap(known);
+    }
+    // Single/legacy bare-account sequential calls keep upstream per-call behavior.
+    if (!accountScope && !sharedBurst) {
+      return discover(callerSignal);
+    }
+
+    let burst = sharedBurst;
+    if (!burst) {
+      let resolveBurst;
+      const promise = new Promise((resolve) => {
+        resolveBurst = resolve;
+      });
+      burst = {
+        promise,
+        startedAt: Date.now(),
+        settled: false,
+        activeProbes: 0,
+        launchedProbes: 0,
+        launchedHealthy: false,
+        standby: [],
+        controllers: new Set(),
+        doneController: new AbortController(),
+        bestFallback: null,
+        budgetTimer: null,
+        finish(result) {
+          if (this.settled) return;
+          this.settled = true;
+          clearTimeout(this.budgetTimer);
+          if (sharedBurst === this) sharedBurst = null;
+          this.doneController.abort();
+          for (const controller of this.controllers) controller.abort();
+          this.controllers.clear();
+          while (this.standby.length > 0) this.standby.shift()(false);
+          resolveBurst(result);
+        },
+        wakeNext() {
+          if (this.settled) return;
+          const withinBudget = Date.now() - this.startedAt + 1_000 < burstBudgetMs;
+          while (
+            withinBudget &&
+            this.standby.length > 0 &&
+            this.activeProbes < maxConcurrentProbes &&
+            this.launchedProbes < maxTotalProbes
+          ) {
+            const wake = this.standby.shift();
+            this.activeProbes++;
+            this.launchedProbes++;
+            wake(true);
+          }
+          if (this.activeProbes === 0) {
+            const fallback = this.bestFallback ?? Object.assign({ ...known }, { [Symbol.for("magpie.fellBack")]: true });
+            this.finish(fallback);
+          }
+        },
+      };
+      // Hard burst budget: guarantees multi-account discovery finishes cleanly
+      // well before Magpie's 15s RPC deadline even if every proxy hangs.
+      burst.budgetTimer = setTimeout(() => {
+        const fallback = burst.bestFallback ?? Object.assign({ ...known }, { [Symbol.for("magpie.fellBack")]: true });
+        burst.finish(fallback);
+      }, burstBudgetMs);
+      burst.budgetTimer.unref?.();
+      sharedBurst = burst;
+    }
+
+    // Decide whether this caller becomes an immediate staggered probe, joins
+    // the standby failover queue, or simply waits for the shared result.
+    let shouldProbe = false;
+    let staggerDelay = 0;
+    const isKnownHealthy = Boolean(accountScope && lastHealthyScope && accountScope === lastHealthyScope);
+    if (isKnownHealthy && !burst.launchedHealthy) {
+      burst.launchedHealthy = true;
+      burst.activeProbes++;
+      burst.launchedProbes++;
+      shouldProbe = true;
+      staggerDelay = 0;
+    } else if (burst.activeProbes < maxConcurrentProbes && burst.launchedProbes < maxTotalProbes) {
+      staggerDelay = burst.launchedProbes * probeStaggerMs;
+      burst.activeProbes++;
+      burst.launchedProbes++;
+      shouldProbe = true;
+    } else if (burst.launchedProbes + burst.standby.length < maxTotalProbes) {
+      const turn = new Promise((resolve) => {
+        burst.standby.push(resolve);
+      });
+      void turn.then((go) => {
+        if (!go || burst.settled) return;
+        void runProbe(0);
+      });
+    }
+
+    async function runProbe(delayMs) {
+      const controller = new AbortController();
+      burst.controllers.add(controller);
+      try {
+        if (delayMs > 0) {
+          await waitWithAbort(delayMs, [burst.doneController.signal, callerSignal]);
+        }
+        if (burst.settled || callerSignal?.aborted) return;
+        const probeSignal = callerSignal
+          ? AbortSignal.any([controller.signal, callerSignal])
+          : controller.signal;
+        const result = await discover(probeSignal, { burstMode: true });
+        if (burst.settled) return;
+        if (!result?.[Symbol.for("magpie.fellBack")]) {
+          if (accountScope) lastHealthyScope = accountScope;
+          burst.finish(result);
+          return;
+        }
+        burst.bestFallback ??= result;
+      } catch {
+        // Ignore individual proxy timeout/error; another healthy proxy probe will resolve the burst.
+      } finally {
+        burst.controllers.delete(controller);
+        burst.activeProbes = Math.max(0, burst.activeProbes - 1);
+        if (!burst.settled) burst.wakeNext();
+      }
+    }
+
+    if (shouldProbe) {
+      void runProbe(staggerDelay);
+    }
+
+    const shared = await raceCallerSignal(burst.promise, callerSignal);
+    return cloneModelMap(shared);
+  }
+
   return {
     async config(cfg) {
       cfg.provider ??= {};
@@ -1059,6 +1361,22 @@ async function server(_input, options = {}) {
       icon: "https://opencode.ai/favicon-v3.ico",
       maxConcurrency: 2,
       same: sameZenFreeAccount,
+      importFrom:
+        "Choose .txt / .json proxy files or paste proxy lines (http/socks5 URL, name=url, host:port:user:pass, or JSON) — bound directly to Zen Free accounts without touching Magpie's global proxies.",
+      importFroms: {
+        zh: "选择 .txt / .json 代理文件，或直接粘贴代理列表（支持 http/socks5 URL、名称=代理地址、host:port:user:pass 或 JSON）。直接为每条代理创建并绑定账号，不会写入 Magpie 全局代理设置。",
+        "zh-TW":
+          "選擇 .txt / .json 代理檔案，或直接貼上代理清單（支援 http/socks5 URL、名稱=代理位址、host:port:user:pass 或 JSON）。直接為每條代理建立並綁定帳號，不會寫入 Magpie 全域代理設定。",
+      },
+      async import(texts, { signal } = {}) {
+        signal?.throwIfAborted();
+        return importExternalProxies({
+          magpieDir,
+          texts,
+          persistMode: "auth-import",
+          pluginProviderId: PROVIDER,
+        });
+      },
       methods: [
         {
           type: "api",
@@ -1202,6 +1520,51 @@ async function server(_input, options = {}) {
             });
             if (!synced.ok) return { type: "failed", error: synced.error };
             return { type: "success", key: "public", metadata: synced.primary.auth.metadata };
+          },
+        },
+        {
+          type: "api",
+          keyless: true,
+          label: "Import proxies from external file or text (no global settings)",
+          labels: {
+            zh: "从外部文件或文本批量导入代理（不写入全局代理）",
+            "zh-TW": "從外部檔案或文字批次匯入代理（不寫入全域代理）",
+          },
+          placeholder: "public",
+          prompts: externalImportPromptStatic,
+          async ask(inputs = {}) {
+            if (!inputs?.source) {
+              return {
+                type: "text",
+                key: "source",
+                message:
+                  "Enter local proxy file path (.txt/.json) or paste proxy string(s) (separated by comma, semicolon, or newline)",
+                messages: {
+                  zh: "输入本地代理文件路径（如 ~/proxies.txt / .json），或直接粘贴代理字符串（多条可用逗号、分号或换行分隔）",
+                  "zh-TW":
+                    "輸入本機代理檔案路徑（如 ~/proxies.txt / .json），或直接貼上代理字串（多條可用逗號、分號或換行分隔）",
+                },
+                placeholder: "~/proxies.txt 或 http://user:pass@1.2.3.4:8080, socks5://5.6.7.8:1080",
+              };
+            }
+            return null;
+          },
+          async authorize(inputs = {}) {
+            const src = readExternalProxySource(inputs?.source);
+            if (!src.ok) return { type: "failed", error: src.error };
+            const currentSlot =
+              typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+            const imported = await importExternalProxies({
+              magpieDir,
+              texts: [src.text],
+              client: _input?.client,
+              isMagpieHost,
+              currentSlot,
+              persistMode: "method",
+              pluginProviderId: PROVIDER,
+            });
+            if (!imported.ok) return { type: "failed", error: imported.error };
+            return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
           },
         },
       ],
@@ -1360,10 +1723,10 @@ async function server(_input, options = {}) {
     },
     provider: {
       id: PROVIDER,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, signal, refresh } = {}) {
         if (!auth) return provider.models;
         requirePublic(auth);
-        return discover();
+        return discoverForAccount(authAccountScope(auth), signal, { refresh: refresh === true });
       },
     },
     async "chat.headers"(input, output) {
