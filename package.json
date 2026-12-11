@@ -1,0 +1,10 @@
+{
+  "name": "@tipona666/magpie-plugins",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "test": "bun test packages/",
+    "sync:branches": "bash scripts/sync-pkg-branch.sh",
+    "check:upstream": "bash scripts/check-upstream.sh"
+  }
+}
