@@ -11,7 +11,6 @@ import {
   readClashSubscriptions,
   summarizeClashSubscription,
 } from "./clash-subscriptions.mjs";
-import { freePoolStatus } from "./free-proxies.mjs";
 import { cooldownText, cooldownTextZh, readHealth, summarizeHealth } from "./proxy-health.mjs";
 
 function formatWhen(ts) {
@@ -50,7 +49,6 @@ function sharedAddresses(nodes) {
 export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
   const subs = readClashSubscriptions(magpieDir);
   const health = summarizeHealth(magpieDir, now);
-  const freePool = freePoolStatus(magpieDir, now);
   const subscriptions = [];
   const findings = [];
 
@@ -134,7 +132,7 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
   }
 
   // Accounts the plugin knows about but no imported subscription claims: direct
-  // accounts, external-file accounts and free-pool slots live here.
+  // accounts and external-file accounts live here.
   const scopedNames = new Set();
   for (const sub of subs) {
     for (const slot of sub.slots ?? []) {
@@ -149,42 +147,9 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
     findings.push({ level: "warn", code: "cooling-accounts", count: health.cooling });
   }
 
-  // The free pool is a separate source of slots with its own rebuild cycle;
-  // report it even when no Clash subscription exists.
-  if (freePool.exists) {
-    if (freePool.slots === 0) {
-      findings.push({ level: "error", code: "free-pool-empty" });
-    } else if (freePool.slotCount > 0 && freePool.slots < freePool.slotCount) {
-      findings.push({
-        level: "warn",
-        code: "free-pool-shrunk",
-        slots: freePool.slots,
-        target: freePool.slotCount,
-      });
-    }
-    if (freePool.lastError) {
-      findings.push({ level: "warn", code: "free-pool-error", detail: freePool.lastError });
-    }
-    if (freePool.stale) {
-      findings.push({ level: "warn", code: "free-pool-stale", at: freePool.lastBuiltAt });
-    }
-    if (freePool.sources.failed > 0 && freePool.sources.ok === 0) {
-      findings.push({ level: "error", code: "free-pool-sources-down", failed: freePool.sources.failed });
-    }
-    if (freePool.sourceBreaker.disabled > 0) {
-      findings.push({
-        level: "info",
-        code: "free-pool-sources-disabled",
-        count: freePool.sourceBreaker.disabled,
-        at: freePool.sourceBreaker.nextRetryAt,
-      });
-    }
-  }
-
   return {
     at: now,
     subscriptions,
-    freePool,
     accounts: health.accounts,
     otherAccounts,
     findings,
@@ -194,8 +159,6 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
       pausedSlots: subscriptions.reduce((sum, sub) => sum + sub.pausedSlots, 0),
       healthyNodes: subscriptions.reduce((sum, sub) => sum + sub.healthy, 0),
       distinctAddresses: subscriptions.reduce((sum, sub) => sum + sub.distinctAddresses, 0),
-      freePoolSlots: freePool.exists ? freePool.slots : 0,
-      freePoolAddresses: freePool.exists ? freePool.distinctAddresses : 0,
       cooling: health.cooling,
       limited: health.limited,
       findings: findings.length,
@@ -248,31 +211,6 @@ const FINDING_LABELS = {
     zh: (f) =>
       `「${f.sub}」有 ${f.count} 个槽位因探活失败已暂停 —— 下次重试 ${formatWhen(f.at) || "即将"}`,
   },
-  "free-pool-empty": {
-    en: () => "free-proxy pool has no slot left — refill it",
-    zh: () => "免费代理池已无可用槽位，请重建",
-  },
-  "free-pool-shrunk": {
-    en: (f) =>
-      `free-proxy pool has ${f.slots}/${f.target} slot(s) — the lists ran out of usable egress addresses`,
-    zh: (f) => `免费代理池只剩 ${f.slots}/${f.target} 个槽位 —— 列表里的可用出口 IP 不够`,
-  },
-  "free-pool-error": {
-    en: (f) => `free-proxy pool's last rebuild failed: ${f.detail}`,
-    zh: (f) => `免费代理池上次重建失败：${f.detail}`,
-  },
-  "free-pool-stale": {
-    en: (f) => `free-proxy pool not rebuilt since ${formatWhen(f.at)}`,
-    zh: (f) => `免费代理池自 ${formatWhen(f.at)} 后未重建`,
-  },
-  "free-pool-sources-down": {
-    en: (f) => `free-proxy pool: all ${f.failed} source(s) failed on the last attempt`,
-    zh: (f) => `免费代理池：上次重建时 ${f.failed} 个源全部失败`,
-  },
-  "free-pool-sources-disabled": {
-    en: (f) => `free-proxy pool: ${f.count} source(s) disabled until ${formatWhen(f.at)}`,
-    zh: (f) => `免费代理池：${f.count} 个源被禁用至 ${formatWhen(f.at)}`,
-  },
 };
 
 // The same report in either language, one line per fact so a card or a terminal
@@ -288,7 +226,6 @@ export function formatDoctorReport(report, lang = "en") {
         `订阅 ${report.totals.subscriptions} 个`,
         `订阅槽位 ${report.totals.slots} 个`,
         ...(report.totals.pausedSlots > 0 ? [`暂停 ${report.totals.pausedSlots} 个`] : []),
-        ...(report.freePool?.exists ? [`免费池槽位 ${report.totals.freePoolSlots} 个`] : []),
         `订阅可用节点 ${report.totals.healthyNodes} 个`,
         `订阅独立出口 ${report.totals.distinctAddresses} 个`,
         `冷却 ${report.totals.cooling} 个`,
@@ -298,7 +235,6 @@ export function formatDoctorReport(report, lang = "en") {
         `${report.totals.subscriptions} subscription(s)`,
         `${report.totals.slots} subscription slot(s)`,
         ...(report.totals.pausedSlots > 0 ? [`${report.totals.pausedSlots} paused`] : []),
-        ...(report.freePool?.exists ? [`${report.totals.freePoolSlots} free-pool slot(s)`] : []),
         `${report.totals.healthyNodes} subscription healthy node(s)`,
         `${report.totals.distinctAddresses} subscription distinct egress`,
         `${report.totals.cooling} cooling`,
@@ -341,44 +277,6 @@ export function formatDoctorReport(report, lang = "en") {
 
   if (report.subscriptions.length === 0) {
     lines.push(zh ? "· 没有已导入的 Clash 订阅" : "· no Clash subscription imported yet");
-  }
-
-  if (report.freePool?.exists) {
-    const pool = report.freePool;
-    const every =
-      pool.refreshEveryMin > 0
-        ? zh
-          ? `每 ${formatSpan(pool.refreshEveryMin * 60_000)} 重建`
-          : `rebuild every ${formatSpan(pool.refreshEveryMin * 60_000)}`
-        : zh
-          ? "仅手动重建"
-          : "manual rebuild only";
-    const nextIn = pool.dueAt > 0 ? pool.dueAt - report.at : 0;
-    const next =
-      pool.dueAt <= 0
-        ? ""
-        : nextIn > 0
-          ? zh
-            ? `（${formatSpan(nextIn)} 后）`
-            : ` (in ${formatSpan(nextIn)})`
-          : zh
-            ? "（已到期）"
-            : " (due now)";
-    const parts = [
-      zh ? "[免费池]" : "[Free pool]",
-      zh ? `槽位 ${pool.slots}/${pool.slotCount}` : `slots ${pool.slots}/${pool.slotCount}`,
-      zh ? `独立出口 ${pool.distinctAddresses}` : `distinct egress ${pool.distinctAddresses}`,
-      zh ? `源 ${pool.sources.ok}/${pool.sources.ok + pool.sources.failed} 可用` : `sources ${pool.sources.ok}/${pool.sources.ok + pool.sources.failed} ok`,
-      pool.lastBuiltAt
-        ? zh
-          ? `${formatAge(pool.lastBuiltAt, report.at)} 前重建`
-          : `rebuilt ${formatAge(pool.lastBuiltAt, report.at)} ago`
-        : zh
-          ? "尚未成功重建"
-          : "never rebuilt",
-      `${every}${next}`,
-    ];
-    lines.push(`· ${parts.filter(Boolean).join(" · ")}`);
   }
 
   for (const account of report.accounts) {
