@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,7 +9,9 @@ import {
   allocateAccountName,
   bindAccountProxies,
   describeAccountProxy,
+  parseImportedProxies,
   readAccountProxies,
+  readExternalProxySource,
   readMagpieProxies,
   sameZenFreeAccount,
   sanitizeProxyUrl,
@@ -436,4 +440,404 @@ test("sameZenFreeAccount and allocateAccountName enforce case-insensitive unique
   const used = new Set(["us-1"]);
   assert.equal(allocateAccountName("US-1", used), "US-1 #2");
   assert.equal(allocateAccountName("US-1", used, "px9"), "US-1 (px9)");
+});
+
+test("parseImportedProxies supports URLs, named formats, CSV, shorthand credentials, and JSON without leaking secrets", () => {
+  const text = [
+    "# comment line",
+    "// another comment",
+    "name,url",
+    "US-1=http://1.1.1.1:8080",
+    "My Proxy = socks5://2.2.2.2:1080",
+    "JP-1|http://user:pw@3.3.3.3:8080",
+    "SG-1,http://4.4.4.4:8080",
+    "5.5.5.5:8080:alice:p=ss",
+    "socks5://6.6.6.6:1080:bob:s@cret",
+    "http://7.7.7.7:8080#HashNode",
+    "http://8.8.8.8:8080 # CommentNode",
+    "DE-1 http://9.9.9.9:8080",
+    "http://sess1:pwd@sticky.example:10000",
+    "http://sess2:pwd@sticky.example:10000",
+    "direct",
+    "ftp://baduser:badsecret@10.0.0.1:21",
+    "ssh://root@10.0.0.2:22",
+  ].join("\n");
+
+  const { entries, errors } = parseImportedProxies(text);
+  assert.equal(entries.length, 12);
+  assert.equal(errors.length, 2);
+
+  assert.equal(entries[0].explicitName, "US-1");
+  assert.equal(entries[0].bindingProxyRef, "http://1.1.1.1:8080");
+
+  assert.equal(entries[1].explicitName, "My Proxy");
+  assert.equal(entries[1].bindingProxyRef, "socks5://2.2.2.2:1080");
+
+  assert.equal(entries[2].explicitName, "JP-1");
+  assert.equal(entries[2].bindingProxyRef, "http://user:pw@3.3.3.3:8080");
+  assert.equal(entries[2].storedProxyRef, "http://3.3.3.3:8080");
+
+  assert.equal(entries[3].explicitName, "SG-1");
+
+  // 4-part host:port:user:pass with '=' inside password must NOT be misparsed as name=proxy
+  assert.equal(entries[4].explicitName, "");
+  assert.equal(entries[4].bindingProxyRef, "http://alice:p%3Dss@5.5.5.5:8080");
+  assert.equal(entries[4].storedProxyRef, "http://5.5.5.5:8080");
+
+  // socks5://host:port:user:pass with '@' inside password
+  assert.equal(entries[5].bindingProxyRef, "socks5://bob:s%40cret@6.6.6.6:1080");
+  assert.equal(entries[5].storedProxyRef, "socks5://6.6.6.6:1080");
+
+  assert.equal(entries[6].explicitName, "HashNode");
+  assert.equal(entries[6].bindingProxyRef, "http://7.7.7.7:8080");
+
+  assert.equal(entries[7].explicitName, "CommentNode");
+  assert.equal(entries[7].bindingProxyRef, "http://8.8.8.8:8080");
+
+  assert.equal(entries[8].explicitName, "DE-1");
+
+  // Two sticky sessions sharing the same host:port produce distinct proxyIds
+  assert.notEqual(entries[9].proxyId, entries[10].proxyId);
+  assert.equal(entries[11].bindingProxyRef, "direct");
+
+  // Error preview must redact credentials
+  assert.ok(!JSON.stringify(errors).includes("badsecret"), "password must be redacted in errors");
+  assert.match(errors[1].error, /ssh:\/\//);
+
+  // Single-line comma, semicolon & whitespace separated strings
+  const comma = parseImportedProxies("http://10.0.0.1:8080, http://10.0.0.2:8080");
+  assert.equal(comma.entries.length, 2);
+  const semi = parseImportedProxies("10.0.0.3:8080; 10.0.0.4:8080");
+  assert.equal(semi.entries.length, 2);
+  const spaced = parseImportedProxies("http://10.0.0.5:8080 socks5://10.0.0.6:1080 direct");
+  assert.equal(spaced.entries.length, 3);
+
+  // JSON array and Magpie { proxies: [...] } format
+  const jsonRes = parseImportedProxies(
+    JSON.stringify({
+      proxies: [
+        { name: "JSON-1", url: "http://11.1.1.1:8080", user: "u1", pass: "p1" },
+        { name: "JSON-2", host: "11.1.1.2", port: 1080, protocol: "socks5", username: "u2", password: "p2" },
+        { name: "Grp", url: "http://11.1.1.1:8080", members: ["a", "b"] },
+      ],
+    }),
+  );
+  assert.equal(jsonRes.entries.length, 2);
+  assert.equal(jsonRes.errors.length, 1);
+  assert.equal(jsonRes.entries[0].bindingProxyRef, "http://u1:p1@11.1.1.1:8080");
+  assert.equal(jsonRes.entries[1].bindingProxyRef, "socks5://u2:p2@11.1.1.2:1080");
+});
+
+test("auth.import creates accounts from external files/strings without modifying settings.json", async (t) => {
+  const initialSettings = {
+    proxies: [{ id: "pxkeep", name: "Global-Keep", url: "http://99.99.99.99:8080" }],
+  };
+  const dir = makeMagpieDir(t, { settings: initialSettings });
+  const host = makeFakeHost(dir);
+  const hooks = await ZenFreePlugin(host.input);
+
+  const results = await hooks.auth.import([
+    "Ext-US=http://u1:secret1@10.10.0.1:8080\nftp://invalid.example:21",
+    JSON.stringify([
+      { name: "Ext-JP", url: "socks5://10.10.0.2:1080", user: "u2", pass: "secret2" },
+      "http://sess1:secret3@gate.res.example:9000",
+      "http://sess2:secret3@gate.res.example:9000",
+    ]),
+  ]);
+
+  assert.equal(results.length, 5);
+  const successes = results.filter((r) => r.type === "success");
+  const failures = results.filter((r) => r.type === "failed");
+  assert.equal(successes.length, 4);
+  assert.equal(failures.length, 1);
+  assert.deepEqual(
+    successes.map((r) => r.metadata.email),
+    ["Ext-US", "Ext-JP", "gate.res.example:9000", "gate.res.example:9000 #2"],
+  );
+  // Secrets must NOT appear in plugin-auth metadata
+  assert.ok(!JSON.stringify(successes).includes("secret1"));
+  assert.ok(!JSON.stringify(successes).includes("secret2"));
+  assert.ok(!JSON.stringify(successes).includes("secret3"));
+
+  // Global settings.json must remain completely untouched
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), initialSettings);
+
+  // Full credentials bound directly in providers.json accountProxies
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    "ext-us": "http://u1:secret1@10.10.0.1:8080",
+    "ext-jp": "socks5://u2:secret2@10.10.0.2:1080",
+    "gate.res.example:9000": "http://sess1:secret3@gate.res.example:9000",
+    "gate.res.example:9000 #2": "http://sess2:secret3@gate.res.example:9000",
+  });
+
+  // Live usage display strips credentials
+  assert.equal(describeAccountProxy(dir, { type: "api", key: "public", metadata: successes[0].metadata }), "http://10.10.0.1:8080");
+});
+
+test("method 2 imports proxies from external file path or pasted string and is idempotent", async (t) => {
+  const dir = makeMagpieDir(t, { settings: { proxies: [] } });
+  const proxyFile = join(dir, "my-proxies.txt");
+  writeFileSync(
+    proxyFile,
+    [
+      "File-A=http://10.20.0.1:8080",
+      "File-B|socks5://alice:topsecret@10.20.0.2:1080",
+    ].join("\n"),
+  );
+  const host = makeFakeHost(dir);
+  const hooks = await ZenFreePlugin(host.input);
+
+  // Missing file path gives clear error
+  const missing = readExternalProxySource(join(dir, "does-not-exist.txt"));
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /未找到/);
+
+  // Import from external file via method 2
+  const r1 = await host.runApiSignIn(hooks, 2, { source: proxyFile });
+  assert.equal(r1.type, "success");
+  assert.equal(Object.keys(host.readAuth()).length, 2);
+  assert.ok(!JSON.stringify(host.readAuth()).includes("topsecret"));
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    "file-a": "http://10.20.0.1:8080",
+    "file-b": "socks5://alice:topsecret@10.20.0.2:1080",
+  });
+
+  // Re-importing same file plus one pasted string adds only the new proxy (no duplicates)
+  const r2 = await host.runApiSignIn(hooks, 2, {
+    source: "File-A=http://10.20.0.1:8080; Inline-C=http://10.20.0.3:8080",
+  });
+  assert.equal(r2.type, "success");
+  assert.equal(Object.keys(host.readAuth()).length, 3);
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {
+    "file-a": "http://10.20.0.1:8080",
+    "file-b": "socks5://alice:topsecret@10.20.0.2:1080",
+    "inline-c": "http://10.20.0.3:8080",
+  });
+
+  // Global settings.json proxies remain empty!
+  assert.deepEqual(readMagpieProxies(dir).proxies, []);
+});
+
+test("multi-account model discovery shares one burst across 20 concurrent accounts and fails over slow/broken probes", async (t) => {
+  let modelHits = 0;
+  let mode = "fast";
+  const server = createServer((req, res) => {
+    if (req.url === "/v1/models") {
+      modelHits++;
+      const hit = modelHits;
+      if (mode === "fail-first-two" && hit <= 2) {
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end('{"error":"proxy down"}');
+        return;
+      }
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "big-pickle" }, { id: "deepseek-v4.1-flash-free" }] }));
+      }, 25);
+      return;
+    }
+    if (req.url === "/catalog") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          opencode: {
+            npm: "@ai-sdk/openai-compatible",
+            models: {
+              "big-pickle": { id: "big-pickle", name: "Big Pickle", cost: { input: 0, output: 0 } },
+              "deepseek-v4.1-flash-free": {
+                id: "deepseek-v4.1-flash-free",
+                name: "DeepSeek V4.1 Flash Free",
+                cost: { input: 0, output: 0 },
+              },
+            },
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const hooks = await ZenFreePlugin(
+    {},
+    {
+      baseURL: `${origin}/v1`,
+      catalogURL: `${origin}/catalog`,
+      docsURL: `${origin}/docs`,
+      probeStaggerMs: 80,
+      discoveryShareMs: 30_000,
+    },
+  );
+
+  const accounts = Array.from({ length: 20 }, (_, i) => ({
+    type: "api",
+    key: "public",
+    metadata: { email: `proxy-${i + 1}`, proxyId: `px${i + 1}` },
+  }));
+
+  // 20 concurrent accounts when first probe is healthy -> only 1 upstream /models call!
+  const firstWave = await Promise.all(
+    accounts.map((auth) => hooks.provider.models({ models: {} }, { auth })),
+  );
+  assert.equal(modelHits, 1, "20 concurrent accounts should share 1 healthy probe");
+  for (const list of firstWave) {
+    assert.equal(list[Symbol.for("magpie.fellBack")], undefined);
+    assert.ok(list["big-pickle"]);
+    assert.ok(list["deepseek-v4.1-flash-free"]);
+  }
+
+  // Subsequent listing within discoveryShareMs reuses shared cache (0 extra requests)
+  await Promise.all(accounts.map((auth) => hooks.provider.models({ models: {} }, { auth })));
+  assert.equal(modelHits, 1);
+
+  // Explicit refresh where first 2 probes fail 503 -> 3rd probe rescues all 20 accounts cleanly
+  mode = "fail-first-two";
+  modelHits = 0;
+  const refreshed = await Promise.all(
+    accounts.map((auth) => hooks.provider.models({ models: {} }, { auth, refresh: true })),
+  );
+  assert.equal(modelHits, 3, "should fail over to the 3rd probe and stop");
+  for (const list of refreshed) {
+    assert.equal(list[Symbol.for("magpie.fellBack")], undefined);
+    assert.ok(list["big-pickle"]);
+  }
+});
+
+test("multi-account discovery preserves per-account AsyncLocalStorage proxy context across standby failover and fast-tracks lastHealthyScope", async (t) => {
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const via = new AsyncLocalStorage();
+  const realFetch = globalThis.fetch;
+  const triedAccounts = [];
+
+  globalThis.fetch = async (url, init) => {
+    const account = via.getStore();
+    if (String(url).endsWith("/models")) {
+      triedAccounts.push(account);
+      // Only account-10 is healthy; accounts 1..9 fail fast.
+      if (account !== "account-10") {
+        return new Response("proxy down", { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ data: [{ id: "big-pickle" }, { id: "deepseek-v4.1-flash-free" }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (String(url).endsWith("/catalog")) {
+      return new Response(
+        JSON.stringify({
+          opencode: {
+            npm: "@ai-sdk/openai-compatible",
+            models: { "big-pickle": { id: "big-pickle", cost: { input: 0, output: 0 } } },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("", { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const hooks = await ZenFreePlugin(
+    {},
+    {
+      baseURL: "http://127.0.0.1:9/v1",
+      catalogURL: "http://127.0.0.1:9/catalog",
+      docsURL: "http://127.0.0.1:9/docs",
+      probeStaggerMs: 5,
+      discoveryShareMs: 30_000,
+    },
+  );
+
+  const accounts = Array.from({ length: 12 }, (_, i) => ({
+    type: "api",
+    key: "public",
+    metadata: { email: `account-${i + 1}`, proxyId: `px${i + 1}` },
+  }));
+
+  const wave1 = await Promise.all(
+    accounts.map((auth) =>
+      via.run(auth.metadata.email, () => hooks.provider.models({ models: {} }, { auth })),
+    ),
+  );
+  assert.ok(triedAccounts.includes("account-10"), "standby failover must invoke account-10 in its own ALS context");
+  for (const list of wave1) {
+    assert.equal(list[Symbol.for("magpie.fellBack")], undefined);
+    assert.ok(list["big-pickle"]);
+  }
+
+  // On next explicit refresh, account-10 (lastHealthyScope) should be fast-tracked immediately
+  triedAccounts.length = 0;
+  const wave2 = await Promise.all(
+    accounts.map((auth) =>
+      via.run(auth.metadata.email, () => hooks.provider.models({ models: {} }, { auth, refresh: true })),
+    ),
+  );
+  assert.ok(triedAccounts.includes("account-10"));
+  assert.ok(triedAccounts.length <= 4, `expected fast-track of lastHealthyScope, got ${triedAccounts.length} tries`);
+  for (const list of wave2) {
+    assert.equal(list[Symbol.for("magpie.fellBack")], undefined);
+    assert.ok(list["big-pickle"]);
+  }
+});
+
+test("multi-account discovery finishes within burstBudgetMs with fallback when every proxy hangs", async (t) => {
+  const realFetch = globalThis.fetch;
+  let abortedCount = 0;
+  globalThis.fetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      const onAbort = () => {
+        abortedCount++;
+        reject(init.signal.reason ?? new Error("aborted"));
+      };
+      if (init?.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      init?.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const hooks = await ZenFreePlugin(
+    {},
+    {
+      baseURL: "http://127.0.0.1:9/v1",
+      catalogURL: "http://127.0.0.1:9/catalog",
+      docsURL: "http://127.0.0.1:9/docs",
+      listingTimeoutMs: 5_000,
+      auxTimeoutMs: 5_000,
+      burstBudgetMs: 120,
+      probeStaggerMs: 10,
+    },
+  );
+
+  const accounts = Array.from({ length: 10 }, (_, i) => ({
+    type: "api",
+    key: "public",
+    metadata: { email: `hang-${i + 1}`, proxyId: `h${i + 1}` },
+  }));
+
+  const started = Date.now();
+  const results = await Promise.all(
+    accounts.map((auth) => hooks.provider.models({ models: {} }, { auth })),
+  );
+  const elapsed = Date.now() - started;
+
+  assert.ok(elapsed < 1_000, `burst should stop quickly at burstBudgetMs, took ${elapsed}ms`);
+  assert.ok(abortedCount >= 1, "lingering hanging fetches must be aborted when burst budget expires");
+  for (const list of results) {
+    assert.equal(list[Symbol.for("magpie.fellBack")], true);
+    assert.ok(Object.keys(list).length > 0, "offline bootstrap models should be returned on fallback");
+  }
 });

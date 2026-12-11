@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -12,7 +12,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export const DIRECT_PROXY = "direct";
 export const FOLLOW_PROXY = "follow";
@@ -456,7 +456,8 @@ export function sameZenFreeAccount(now, was) {
   const nowProxyId = typeof now.metadata?.proxyId === "string" ? now.metadata.proxyId.trim() : "";
   const wasProxyId = typeof was.metadata?.proxyId === "string" ? was.metadata.proxyId.trim() : "";
   if (
-    now.metadata?.source === "magpie-proxy-batch" &&
+    (now.metadata?.source === "magpie-proxy-batch" ||
+      now.metadata?.source === "external-proxy-import") &&
     nowProxyId &&
     wasProxyId &&
     nowProxyId === wasProxyId
@@ -708,3 +709,512 @@ export async function syncProxyAccounts({
     })),
   };
 }
+
+const MAX_IMPORT_FILE_BYTES = 4 << 20;
+const CSV_HEADER_NAMES = new Set(["name", "label", "alias", "account", "remark", "名称", "账号", "备注"]);
+const CSV_HEADER_URLS = new Set(["url", "proxy", "address", "server", "endpoint", "代理", "地址"]);
+
+export function externalProxyFingerprint(bindingProxyRef) {
+  const value = String(bindingProxyRef ?? "").trim();
+  if (!value || value === DIRECT_PROXY) return DIRECT_PROXY;
+  return `ext:${createHash("sha256").update(value).digest("hex").slice(0, 12)}`;
+}
+
+function redactInlineText(raw) {
+  return String(raw ?? "")
+    .trim()
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1***@")
+    .replace(/^[^:@/\s]+:[^@/\s]+@/, "***@")
+    .replace(/^([^:\s]+:\d+):[^:\s]+:.+$/, "$1:***")
+    .slice(0, 80);
+}
+
+function buildUrlWithCredentials(rawUrl, user = "", pass = "") {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (/^ssh:\/\//i.test(trimmed)) {
+    throw new Error("ssh:// 代理需先添加到 Magpie「设置 → 代理」，外部导入仅支持 http/https/socks5");
+  }
+  const normalized = normalizeCustomProxyUrl(trimmed);
+  const parsed = new URL(normalized);
+  let hashName = "";
+  if (parsed.hash) {
+    try {
+      hashName = decodeURIComponent(parsed.hash.slice(1)).trim();
+    } catch {
+      hashName = parsed.hash.slice(1).trim();
+    }
+    parsed.hash = "";
+  }
+  const u = typeof user === "string" ? user : "";
+  const p = typeof pass === "string" ? pass : "";
+  if ((u || p) && !parsed.username && !parsed.password) {
+    parsed.username = u;
+    parsed.password = p;
+  }
+  const href =
+    parsed.pathname === "/" && !parsed.search && !parsed.hash
+      ? parsed.href.replace(/\/$/, "")
+      : parsed.href;
+  return { bindingProxyRef: href, host: parsed.host, hashName };
+}
+
+function expandShorthandProxy(rawProxy) {
+  const value = String(rawProxy ?? "").trim();
+  if (!value) return value;
+  // Scheme + host:port:user:pass (e.g. socks5://1.2.3.4:1080:user:pass)
+  const schemeFourPart = /^(https?|socks5h?):\/\/([^:/\s@]+):(\d{1,5}):([^:@\s]+):(.+)$/i.exec(value);
+  if (schemeFourPart) {
+    const [, scheme, host, port, user, pass] = schemeFourPart;
+    return `${scheme.toLowerCase()}://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+  }
+  // Bare host:port:user:pass (e.g. 1.2.3.4:8080:user:pass)
+  if (!value.includes("://") && !value.includes("@")) {
+    const fourPart = /^([^:/\s]+):(\d{1,5}):([^:\s]+):(.+)$/.exec(value);
+    if (fourPart) {
+      const [, host, port, user, pass] = fourPart;
+      return `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+    }
+  }
+  return value;
+}
+
+function looksLikeProxyToken(token) {
+  const value = String(token ?? "").trim();
+  if (!value) return false;
+  if (value.toLowerCase() === DIRECT_PROXY) return true;
+  if (/^(https?|socks5h?|ssh):\/\//i.test(value)) return true;
+  if (/^[^:@/\s]+:[^@/\s]+@[^:/\s]+:\d{1,5}$/.test(value)) return true;
+  if (/^[^:/\s]+:\d{1,5}(?::[^:\s]+:.+)?$/.test(value)) return true;
+  return false;
+}
+
+function parseSingleProxySpec(rawProxy, explicitName = "", extraUser = "", extraPass = "") {
+  const value = String(rawProxy ?? "").trim();
+  const cleanName = sanitizeAccountLabel(explicitName);
+  if (!value) {
+    return { ok: false, label: cleanName || "(空行)", error: "缺少代理地址" };
+  }
+  if (value.toLowerCase() === DIRECT_PROXY) {
+    return {
+      ok: true,
+      explicitName: cleanName,
+      defaultName: cleanName || "Direct",
+      bindingProxyRef: DIRECT_PROXY,
+      storedProxyRef: DIRECT_PROXY,
+      proxyId: DIRECT_PROXY,
+      proxyName: cleanName || "Direct",
+    };
+  }
+  if (value.startsWith(PROXY_REF_PREFIX)) {
+    return {
+      ok: false,
+      label: cleanName || value,
+      error: "外部导入仅支持具体代理地址（http/https/socks5/direct），不支持 @代理ID 引用",
+    };
+  }
+  try {
+    const expanded = expandShorthandProxy(value);
+    const { bindingProxyRef, host, hashName } = buildUrlWithCredentials(
+      expanded,
+      extraUser,
+      extraPass,
+    );
+    const storedProxyRef = sanitizeProxyUrl(bindingProxyRef);
+    const preferred = cleanName || sanitizeAccountLabel(hashName);
+    return {
+      ok: true,
+      explicitName: preferred,
+      defaultName: preferred || host || storedProxyRef,
+      bindingProxyRef,
+      storedProxyRef,
+      proxyId: externalProxyFingerprint(bindingProxyRef),
+      proxyName: preferred || host || storedProxyRef,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      label: cleanName || redactInlineText(value),
+      error: error?.message || "代理地址格式无效",
+    };
+  }
+}
+
+function parseProxyLine(rawLine) {
+  let line = stripBom(String(rawLine ?? "")).trim();
+  if (!line || line.startsWith("#") || line.startsWith("//")) return null;
+  if (
+    (line.startsWith('"') && line.endsWith('"') && line.length >= 2) ||
+    (line.startsWith("'") && line.endsWith("'") && line.length >= 2)
+  ) {
+    line = line.slice(1, -1).trim();
+  }
+  if (!line) return null;
+
+  let inlineCommentName = "";
+  const commentMatch = /^(.+?)\s+#\s*(.+)$/.exec(line);
+  if (commentMatch) {
+    line = commentMatch[1].trim();
+    inlineCommentName = commentMatch[2].trim();
+  }
+
+  let explicitName = inlineCommentName;
+  let proxyPart = line;
+
+  // Format: name|proxy or name\tproxy
+  if (line.includes("|") || line.includes("\t")) {
+    const sep = line.includes("|") ? "|" : "\t";
+    const idx = line.indexOf(sep);
+    const left = line.slice(0, idx).trim();
+    const right = line.slice(idx + 1).trim();
+    if (left && right) {
+      explicitName = left;
+      proxyPart = right;
+    }
+  } else if (line.includes(",")) {
+    const idx = line.indexOf(",");
+    const left = line.slice(0, idx).trim();
+    const right = line.slice(idx + 1).trim();
+    if (
+      CSV_HEADER_NAMES.has(left.toLowerCase()) &&
+      CSV_HEADER_URLS.has(right.toLowerCase())
+    ) {
+      return null;
+    }
+    if (left && right && !looksLikeProxyToken(left)) {
+      explicitName = left;
+      proxyPart = right;
+    }
+  } else {
+    // Format: name=proxy (only when the left side has no ':' or '/' so
+    // passwords containing '=' in host:port:user:p=ss or URLs are never split)
+    const eqMatch = /^([^=/:]+?)\s*=\s*(.+)$/.exec(line);
+    if (eqMatch && !looksLikeProxyToken(eqMatch[1])) {
+      explicitName = eqMatch[1].trim();
+      proxyPart = eqMatch[2].trim();
+    } else {
+      // Format: name <spaces> scheme://...
+      const spacedScheme = /^([^\s]+(?:\s+[^\s]+)*?)\s+((?:https?|socks5h?|ssh):\/\/\S+|direct)$/i.exec(line);
+      if (spacedScheme && !looksLikeProxyToken(spacedScheme[1])) {
+        explicitName = spacedScheme[1].trim();
+        proxyPart = spacedScheme[2].trim();
+      }
+    }
+  }
+
+  return parseSingleProxySpec(proxyPart, explicitName);
+}
+
+function parseProxyObject(obj) {
+  if (!isObjectRecord(obj)) {
+    return { ok: false, label: String(obj ?? ""), error: "无效的代理 JSON 条目" };
+  }
+  const name = sanitizeAccountLabel(obj.name ?? obj.label ?? obj.alias ?? obj.account ?? "");
+  if (Array.isArray(obj.members) && obj.members.length > 0) {
+    return {
+      ok: false,
+      label: name || String(obj.id ?? "group"),
+      error: "代理分组需在 Magpie「设置 → 代理」中使用，无法作为独立外部代理 URL 导入",
+    };
+  }
+  const user = typeof (obj.user ?? obj.username) === "string" ? (obj.user ?? obj.username) : "";
+  const pass = typeof (obj.pass ?? obj.password) === "string" ? (obj.pass ?? obj.password) : "";
+  let rawUrl = obj.url ?? obj.proxy ?? obj.address ?? obj.server ?? obj.endpoint ?? "";
+  if (!rawUrl && obj.host) {
+    const scheme = String(obj.protocol ?? obj.type ?? obj.scheme ?? "http")
+      .trim()
+      .toLowerCase()
+      .replace(/:\/\/$/, "");
+    const host = String(obj.host).trim();
+    const port = obj.port != null && String(obj.port).trim() ? `:${String(obj.port).trim()}` : "";
+    rawUrl = `${scheme}://${host}${port}`;
+  }
+  return parseSingleProxySpec(rawUrl, name, user, pass);
+}
+
+function splitPlainTextEntries(text) {
+  const items = [];
+  for (const rawLine of stripBom(String(text ?? "")).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("//")) continue;
+    // Semicolon-separated list on one line
+    if (line.includes(";")) {
+      for (const seg of line.split(";")) {
+        if (seg.trim()) items.push(seg.trim());
+      }
+      continue;
+    }
+    // Comma-separated list of proxies vs "name,proxy" CSV row
+    if (line.includes(",") && !line.includes("|") && !line.includes("\t")) {
+      const parts = line.split(",").map((part) => part.trim()).filter(Boolean);
+      if (parts.length >= 2 && parts.every(looksLikeProxyToken)) {
+        items.push(...parts);
+        continue;
+      }
+    }
+    // Whitespace-separated list of proxies on one line (without swallowing "name url" or "url # name")
+    if (/\s/.test(line) && !line.includes("|") && !line.includes("\t") && !line.includes("#")) {
+      const parts = line.split(/\s+/).filter(Boolean);
+      if (parts.length >= 2 && parts.every(looksLikeProxyToken)) {
+        items.push(...parts);
+        continue;
+      }
+    }
+    items.push(line);
+  }
+  return items;
+}
+
+export function parseImportedProxies(rawTexts) {
+  const texts = Array.isArray(rawTexts) ? rawTexts : [rawTexts];
+  const entries = [];
+  const errors = [];
+  const seenBinding = new Set();
+
+  const record = (parsed) => {
+    if (!parsed) return;
+    if (!parsed.ok) {
+      errors.push({ label: parsed.label, error: parsed.error });
+      return;
+    }
+    if (seenBinding.has(parsed.bindingProxyRef)) return;
+    seenBinding.add(parsed.bindingProxyRef);
+    entries.push(parsed);
+  };
+
+  for (const raw of texts) {
+    if (typeof raw !== "string") continue;
+    const trimmed = stripBom(raw).trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+      let json;
+      try {
+        json = JSON.parse(trimmed);
+      } catch {
+        errors.push({ label: "JSON", error: "JSON 格式解析失败，请检查括号与引号" });
+        continue;
+      }
+      if (Array.isArray(json)) {
+        for (const item of json) {
+          record(typeof item === "string" ? parseProxyLine(item) : parseProxyObject(item));
+        }
+      } else if (isObjectRecord(json) && Array.isArray(json.proxies)) {
+        for (const item of json.proxies) {
+          record(typeof item === "string" ? parseProxyLine(item) : parseProxyObject(item));
+        }
+      } else if (isObjectRecord(json)) {
+        record(parseProxyObject(json));
+      } else {
+        errors.push({ label: "JSON", error: "未在 JSON 中找到有效的代理列表" });
+      }
+      continue;
+    }
+    for (const piece of splitPlainTextEntries(trimmed)) {
+      record(parseProxyLine(piece));
+    }
+  }
+
+  return { entries, errors };
+}
+
+function expandLocalPath(rawPath) {
+  let value = String(rawPath ?? "").trim();
+  if (
+    (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+    (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  if (value.startsWith("~/")) return join(homedir(), value.slice(2));
+  return value;
+}
+
+function looksLikeFilePath(value) {
+  if (!value || /[\r\n]/.test(value) || value.includes("://")) return false;
+  if (looksLikeProxyToken(value)) return false;
+  return (
+    value.startsWith("/") ||
+    value.startsWith("~/") ||
+    value.startsWith("./") ||
+    value.startsWith("../") ||
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    /\.(txt|json|csv|list|conf)$/i.test(value)
+  );
+}
+
+export function readExternalProxySource(rawInput) {
+  const raw = String(rawInput ?? "").trim();
+  if (!raw) {
+    return { ok: false, error: "请输入本地代理文件路径，或直接粘贴代理地址列表。" };
+  }
+  if (!/[\r\n]/.test(raw) && !raw.includes("://")) {
+    const expanded = expandLocalPath(raw);
+    const resolved = expanded ? resolve(expanded) : "";
+    let stat = null;
+    try {
+      stat = resolved ? statSync(resolved) : null;
+    } catch {}
+    if (stat?.isFile()) {
+      if (stat.size > MAX_IMPORT_FILE_BYTES) {
+        return { ok: false, error: `代理文件过大（超过 4 MB）：${resolved}` };
+      }
+      return { ok: true, text: readFileSync(resolved, "utf8"), fromFile: resolved };
+    }
+    if (looksLikeFilePath(expanded)) {
+      return { ok: false, error: `未找到指定的代理文件：${expanded}` };
+    }
+  }
+  return { ok: true, text: raw, fromFile: "" };
+}
+
+export async function importExternalProxies({
+  magpieDir,
+  texts,
+  client,
+  isMagpieHost = false,
+  currentSlot = "",
+  persistMode = "method",
+  pluginProviderId = "opencode-zen-free",
+}) {
+  const { entries, errors } = parseImportedProxies(texts);
+  if (entries.length === 0) {
+    const firstErr = errors[0]?.error;
+    if (persistMode === "auth-import") {
+      return errors.length > 0
+        ? errors.map((item) => ({ type: "failed", accountId: item.label, error: item.error }))
+        : [{ type: "failed", accountId: "", error: "未在导入内容中解析到有效代理地址" }];
+    }
+    return {
+      ok: false,
+      error: firstErr
+        ? `未能解析有效代理：${firstErr}`
+        : "未解析到有效的代理地址。支持每行一条（如 http://host:port、socks5://user:pass@host:port、名称=代理地址、host:port:user:pass）或 JSON 数组。",
+    };
+  }
+
+  const existing = readZenFreeAccounts(magpieDir, pluginProviderId);
+  const existingBySlot = new Map(existing.map((item) => [item.slotKey, item]));
+  const usedSlots = new Set(existing.map((item) => item.slotKey));
+  const usedLowerNames = new Set(existing.map((item) => item.lowerName).filter(Boolean));
+  const matchedSlots = new Set();
+
+  const plan = [];
+  for (const entry of entries) {
+    const explicitLower = entry.explicitName ? entry.explicitName.toLowerCase() : "";
+    const match =
+      existing.find(
+        (item) =>
+          !matchedSlots.has(item.slotKey) &&
+          item.liveProxyRef &&
+          item.liveProxyRef === entry.bindingProxyRef,
+      ) ??
+      existing.find(
+        (item) =>
+          !matchedSlots.has(item.slotKey) &&
+          item.proxyId &&
+          item.proxyId === entry.proxyId,
+      ) ??
+      (explicitLower
+        ? existing.find(
+            (item) => !matchedSlots.has(item.slotKey) && item.lowerName === explicitLower,
+          )
+        : undefined);
+
+    if (match) {
+      matchedSlots.add(match.slotKey);
+      const accountName =
+        match.accountName || allocateAccountName(entry.defaultName, usedLowerNames);
+      const auth = buildAccountAuth({
+        accountName,
+        proxyId: entry.proxyId,
+        proxyRef: entry.storedProxyRef,
+        proxyName: entry.proxyName,
+        source: "external-proxy-import",
+      });
+      plan.push({
+        status: "updated",
+        slotKey: match.slotKey,
+        accountName,
+        auth,
+        bindingProxyRef: entry.bindingProxyRef,
+        proxyName: entry.proxyName,
+      });
+      continue;
+    }
+
+    const accountName = allocateAccountName(entry.defaultName, usedLowerNames);
+    const slotKey = allocateSlotKey(pluginProviderId, usedSlots, currentSlot, entry.proxyId);
+    const auth = buildAccountAuth({
+      accountName,
+      proxyId: entry.proxyId,
+      proxyRef: entry.storedProxyRef,
+      proxyName: entry.proxyName,
+      source: "external-proxy-import",
+    });
+    plan.push({
+      status: "added",
+      slotKey,
+      accountName,
+      auth,
+      bindingProxyRef: entry.bindingProxyRef,
+      proxyName: entry.proxyName,
+    });
+  }
+
+  // Bind directly in providers.json (accountProxies) without touching settings.json global proxies.
+  if (magpieDir) {
+    bindAccountProxies(
+      magpieDir,
+      plan.map((item) => ({ accountName: item.accountName, proxyRef: item.bindingProxyRef })),
+      pluginProviderId,
+    );
+  }
+
+  if (persistMode === "auth-import") {
+    return [
+      ...plan.map((item) => ({
+        type: "success",
+        key: "public",
+        accountId: item.accountName,
+        metadata: item.auth.metadata,
+      })),
+      ...errors.map((item) => ({
+        type: "failed",
+        accountId: item.label,
+        error: item.error,
+      })),
+    ];
+  }
+
+  const primary =
+    plan.find((item) => item.status === "added") ??
+    plan.find((item) => item.slotKey === pluginProviderId) ??
+    plan[0];
+
+  const toPersist = plan.filter((item) => {
+    if (item === primary) return false;
+    if (item.status === "added") return true;
+    const prev = existingBySlot.get(item.slotKey)?.auth;
+    return JSON.stringify(prev) !== JSON.stringify(item.auth);
+  });
+
+  await persistExtraAccounts({
+    magpieDir,
+    client,
+    isMagpieHost,
+    pluginProviderId,
+    currentSlot,
+    entries: toPersist,
+  });
+
+  const added = plan.filter((item) => item.status === "added").length;
+  return {
+    ok: true,
+    primary,
+    added,
+    updated: plan.length - added,
+    failed: errors.length,
+    total: plan.length,
+    errors,
+  };
+}
+
