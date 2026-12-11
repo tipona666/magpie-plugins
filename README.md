@@ -27,9 +27,9 @@
      - 一览全部已保存订阅的到期时间、剩余流量、可用节点数、槽位数与轮转周期。
      - 支持对**单个订阅**在线修改名称（同步重命名全部槽位并迁移 `providers.json`）、调整固定槽位数（调大自动补建、调小自动裁剪多余槽位并解绑代理）、修改过滤词或轮转间隔、单独轮转/刷新测活，以及**一键删除整个订阅及其全部槽位账号**。
    - **Magpie 原生「从文件导入账号…」与 CLI 导入**：实现了 `auth.import`，可直接在 Magpie 桌面端/Web 端账号菜单点击「从文件导入账号…」（支持选 `.txt`/`.json` 文件或多行文本框粘贴），或使用命令 `magpie accounts import opencode-zen-free <代理文件> --yes`。
-4. **实时代理展示、卡片今日 Token（按账号 × 模型）、按订阅级操作与凭据安全**
+4. **实时代理展示、卡片今日 Token + 全账号汇总、按订阅级操作与凭据安全**
    - 每个账号行实时显示当前在 Magpie 中生效的代理名称、脱敏地址或 Clash 订阅节点与延迟（如 `订阅A · US-01 (180ms) · 可用 24/30 · 到期 2027-01-25`）；卡片标题已经写明供应商，状态行不再重复 `OpenCode Zen Free`，把宽度留给节点与 429/到期。
-   - 账号卡片按 Magpie 的本地自然日显示今日 Token：单模型时一行 `deepseek-v4.1-flash · Today · 24.3M tokens · 23M cached`；多模型时先显示 `Today` 合计（in/out/cache），再按模型逐行列出各自用量。数据只读 Magpie 自己的 `usage.jsonl`（按 `providerAccount` 匹配账号），15 秒缓存、只读文件尾部 8 MB，不保存 prompt、不发网络请求；没有本机日志时不显示 Token 行。合计口径与 Magpie「用量」页的 Tokens 一致（`in + out + cache_read + cache_write`）。
+   - 账号卡片按 Magpie 的本地自然日显示今日 Token：每个今天用过的模型一行：账号行内显示 `Today · 模型名` 与今日 tokens/cached，顶部汇总条按模型名显示该模型的今日 tokens / 最近 30 天 tokens（含今日），例如 `Today · deepseek-v4.1-flash　31.8M / 620M tokens · 5.1% used`。这些是 Magpie 的计数型窗口（并标记为 `aside`，不参与路由/账号上限），不是文本行，因此 Magpie 会在卡片顶部自动生成 **「全部 N 个账号」** 汇总条：把同一模型名的今日 tokens 与最近 30 天 tokens 分别相加，只出现一个渠道级汇总，每个账号下方仍保留自己的那一行。数据只读 Magpie 自己的 `usage.jsonl`（按 `providerAccount` 匹配账号），15 秒缓存、只读文件尾部 64 MB，不保存 prompt、不发网络请求；没有本机日志时不显示 Token 行。合计口径与 Magpie「用量」页的 Tokens 一致（`in + out + cache_read + cache_write`）。
    - 在 Clash 订阅槽位卡片上提供按订阅作用域的快捷按钮：**立即轮转本订阅节点**（`rotate-clash`）、**刷新本订阅并测活**（`refresh-clash`）、**删除本订阅及全部槽位**（`remove-clash`，带 Magpie 原生二次确认弹窗），以及 **同步 Magpie 代理账号**（`sync-proxies`）。这些按钮只挂在槽位 1（不属于订阅的独立账号挂在自己那一行），其余 30+ 个槽位行不再重复同一组按钮。轮转只处理未暂停的槽位，暂停槽位保持原节点等待重试成功。
    - 严格保护凭据安全：代理用户名/密码、SSH 私钥与 Clash 订阅链接（含 token）绝不写入 `plugin-auth.json`、卡片展示或错误提示；完整代理地址仅以 `0600` 权限写入 `providers.json`，订阅配置仅以 `0600` 权限保存在 `zen-free-subscriptions.json`，完全不触碰 `settings.json`。
 5. **出口 IP 去重（槽位 = 额度，不是节点）**
@@ -70,7 +70,7 @@
 | `zen-free-subscriptions.json` | Clash 订阅、槽位、暂停状态与节点（含出口 IP） |
 | `zen-free-health.json` | 每个槽位的 429 次数与冷却截止时间 |
 
-> 卡片上的今日 Token 读取的是 Magpie 自己的 `usage.jsonl`（只读），不是插件状态文件；插件不会改写它。
+> 卡片上的今日 Token 与全账号汇总读取的是 Magpie 自己的 `usage.jsonl`（只读），不是插件状态文件；插件不会改写它。「最近 30 天」是同一账号、同一模型的参考量，不是供应商额度，因此新账号只有今天的数据时进度条会暂时显示 100%；有更多历史后会自动变成真实占比。
 
 ## 在 Magpie 中安装使用
 
@@ -96,7 +96,7 @@ magpie accounts import opencode-zen-free ~/proxies.txt --yes
    - **从外部文件或文本批量导入代理（不写入全局代理）**：输入本地文件路径或直接粘贴代理列表即可批量建号。
    - **从 Clash 订阅链接导入（解析 HTTP/SOCKS5 节点 · 到期展示 · 定期轮转）**：输入 Clash 订阅链接（或本地 `.yaml`）、固定槽位数、节点过滤词与自动轮转间隔，自动测活建号并在卡片上展示订阅到期时间、流量与快捷操作按钮。
    - **管理已导入的 Clash 订阅（按订阅分组查看 / 扩缩槽位 / 轮转刷新 / 删除）**：统一查看所有已导入订阅的状态，按单个订阅改名、调整槽位扩缩容、轮转刷新或一键删除整组账号。
-   - 账号卡片上的 **「体检报告」** 汇总订阅、槽位、独立出口 IP、共用出口地址、暂停槽位与 429 冷却；每张账号卡片还会显示今日 Token（按模型）。
+   - 账号卡片上的 **「体检报告」** 汇总订阅、槽位、独立出口 IP、共用出口地址、暂停槽位与 429 冷却；每张账号卡片还会显示今日 Token（按模型），卡片顶部另有「全部 N 个账号」的渠道级 Token 汇总。
    - 也可直接在 OpenCode Zen Free 的菜单中点击 **「从文件导入账号…」**，选择 `.txt`/`.json` 文件或在多行文本框中粘贴代理列表。
 4. 后续也可随时在 Magpie 原生的 **供应商 → OpenCode Zen Free → 高级 → 代理** 中查看或调整任意账号的代理。
 5. 如在 Agent 中看不到 `OpenCode Zen Free` 的模型，请检查 **路由（Routing）** 中是否被某个勾选了「隐藏成员模型 / 仅以路由分组列出」的分组纳管。
@@ -112,7 +112,7 @@ magpie accounts import opencode-zen-free ~/proxies.txt --yes
 | 槽位与账号 | 一个槽位 = 一个 Magpie 账号 = 一份出口 IP 额度；同出口 IP 的节点只保留一个，其余节点留在订阅里供后续轮转 |
 | 请求失败 | 同一槽位 `2` 分钟内连续 `2` 次网络失败 → 确认探活 + 同订阅对照节点；仅当本节点失败、对照成功时立即暂停；Zen/本地整体故障不暂停；成功请求清零计数 |
 | 429 | 只写 `zen-free-health.json`（`Retry-After`，否则下一个 `00:00 UTC`）；成功请求清除；插件不暂停、不删除、不影响轮转；Magpie 自身对 429 的「暂停使用」不受影响 |
-| 今日 Token | 只读本机 Magpie 的 `usage.jsonl`，按 `providerAccount` + 本地自然日聚合 `in/out/cache_read/cache_write`；单模型一行、多模型合计 + 逐模型；15 秒缓存，只读尾部 8 MB；不读取 prompt，不统计其他机器的请求 |
+| 今日 Token + 汇总 | 只读本机 Magpie 的 `usage.jsonl`，按 `providerAccount` + 本地自然日聚合 `in/out/cache_read/cache_write`；每个今天用过的模型一行（账号行显示 `Today · 模型`），金额为今日 tokens，限额为同一模型最近 30 天（含今日）的 tokens，窗口带 `aside` 不参与路由；Magpie 自动把同名的计数窗口相加，生成顶部「全部 N 个账号」汇总条。15 秒缓存，只读尾部 64 MB；不读取 prompt，不统计其他机器的请求 |
 | 暂停的表现 | 该账号从 Magpie 账号列表与 `plugin-auth.json` 中消失，槽位元数据仍在；重试成功后同名、同槽位恢复 |
 | 探活失败 | 快速连接错误/5xx 隔 `600ms` 重试一次；超时、4xx/429 不重试；仍失败则该槽位 `paused`，账号从 Magpie 移除，不再被选中或轮转 |
 | 暂停恢复 | 按 `1m/2m/5m/10m/20m/30m/60m` 退避重试；成功按原槽位号/名/节点恢复；出口 IP 已被其他在用槽位占用时继续暂停 |

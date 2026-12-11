@@ -39,14 +39,18 @@ function makeDir(lines) {
   return dir;
 }
 
-test("reads today's tokens per account and per model", () => {
+test("reads today's and the last 30 days' tokens per account and model", () => {
   clearUsageStatsCache();
   const dir = makeDir([
     line({ in: 100, out: 20, cache_read: 30 }),
     line({ in: 50, out: 10 }),
     line({ model: "mimo-v2.6-flash-free", in: 200, out: 40, cache_write: 5 }),
-    // Not today, another provider, another account, or no tokens: all ignored.
-    line({ t: localStamp("2026-12-10", 23), in: 999, out: 999 }),
+    // Old calls inside the 30-day reference: they raise the limit, never
+    // today's amount.
+    line({ t: localStamp("2026-11-12", 12), in: 1000, out: 100 }),
+    // Outside the reference, another provider, another account, or no tokens:
+    // all ignored.
+    line({ t: localStamp("2026-11-10", 12), in: 999, out: 999 }),
     line({ t: localStamp("2026-12-12", 0), in: 999, out: 999 }),
     line({ provider: "other-provider", in: 999, out: 999 }),
     line({ providerAccount: "", in: 999, out: 999 }),
@@ -59,30 +63,47 @@ test("reads today's tokens per account and per model", () => {
     });
     assert.ok(stats);
     assert.equal(stats.accountName, ACCOUNT);
-    assert.deepEqual(stats.total, { in: 350, out: 70, cache: 35, total: 455 });
+    assert.deepEqual(stats.today, { in: 350, out: 70, cache: 35, total: 455 });
+    assert.deepEqual(stats.days, { in: 1350, out: 170, cache: 35, total: 1555 });
     assert.equal(stats.models.length, 2);
-    assert.equal(stats.models[0].name, "mimo-v2.6-flash-free");
-    assert.equal(stats.models[0].total, 245);
-    assert.equal(stats.models[1].name, "deepseek-v4.1-flash-free");
-    assert.equal(stats.models[1].total, 210);
+    assert.equal(stats.models[0].name, "mimo-v2.6-flash");
+    assert.equal(stats.models[0].today.total, 245);
+    assert.equal(stats.models[1].name, "deepseek-v4.1-flash");
+    assert.equal(stats.models[1].today.total, 210);
+    assert.equal(stats.models[1].days.total, 1310);
 
     const windows = tokenUsageWindows(stats, { now: NOW });
-    assert.equal(windows.length, 3);
-    assert.equal(windows[0].name, "Today");
-    assert.equal(windows[0].display, "455 tokens · in 350 / out 70 / cache 35");
-    assert.equal(windows[0].resetsAt, undefined);
-    assert.equal(windows[1].name, "mimo-v2.6-flash");
-    assert.equal(windows[1].display, "245 tokens · 5 cached");
-    assert.equal(windows[2].name, "deepseek-v4.1-flash");
-    assert.equal(windows[2].display, "210 tokens · 30 cached");
+    assert.deepEqual(windows, [
+      {
+        name: "mimo-v2.6-flash",
+        amount: 245,
+        limit: 245,
+        unit: "tokens",
+        aside: true,
+        used: null,
+        display: "Today · 245 tokens · 5 cached",
+      },
+      {
+        name: "deepseek-v4.1-flash",
+        amount: 210,
+        limit: 1310,
+        unit: "tokens",
+        aside: true,
+        used: null,
+        display: "Today · 210 tokens · 30 cached",
+      },
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("one model used today is named on its only row", () => {
+test("one model used today is one counted row, ready for the all-accounts strip", () => {
   clearUsageStatsCache();
-  const dir = makeDir([line({ in: 10_000, out: 72 })]);
+  const dir = makeDir([
+    line({ in: 10_000, out: 72 }),
+    line({ t: localStamp("2026-11-20", 12), in: 20_000, out: 100 }),
+  ]);
   try {
     const stats = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW,
@@ -91,9 +112,16 @@ test("one model used today is named on its only row", () => {
     assert.ok(stats);
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.equal(windows.length, 1);
-    assert.equal(windows[0].name, "deepseek-v4.1-flash");
-    assert.equal(windows[0].display, "Today · 10.1k tokens");
-    assert.ok(windows[0].resetsAt);
+    assert.deepEqual(windows[0], {
+      name: "deepseek-v4.1-flash",
+      amount: 10_072,
+      limit: 30_172,
+      unit: "tokens",
+      aside: true,
+      used: null,
+      display: "Today · 10.1k tokens",
+    });
+    assert.equal(windows[0].text, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -108,11 +136,13 @@ test("an account with no calls today still gets a zero row", () => {
       provider: "opencode-zen-free",
     });
     assert.ok(stats);
-    assert.equal(stats.total.total, 0);
+    assert.equal(stats.today.total, 0);
+    assert.equal(stats.days.total, 0);
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.equal(windows.length, 1);
     assert.equal(windows[0].display, "0 tokens · in 0 / out 0");
     assert.ok(windows[0].resetsAt);
+    assert.equal(windows[0].text, "tokens");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -140,7 +170,7 @@ test("the 15 second cache can be cleared after new calls arrive", () => {
       now: NOW,
       provider: "opencode-zen-free",
     });
-    assert.equal(first.total.total, 120);
+    assert.equal(first.today.total, 120);
     writeFileSync(
       join(dir, "usage.jsonl"),
       `${line({ in: 100, out: 20 })}\n${line({ in: 1000, out: 0 })}\n`,
@@ -149,19 +179,19 @@ test("the 15 second cache can be cleared after new calls arrive", () => {
       now: NOW + 1000,
       provider: "opencode-zen-free",
     });
-    assert.equal(cached.total.total, 120);
+    assert.equal(cached.today.total, 120);
     clearUsageStatsCache();
     const fresh = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW + 1000,
       provider: "opencode-zen-free",
     });
-    assert.equal(fresh.total.total, 1120);
+    assert.equal(fresh.today.total, 1120);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("the usage card includes the account's token windows", async () => {
+test("the usage card includes the account's counted token rows", async () => {
   clearUsageStatsCache();
   const dir = makeDir([
     line({ in: 100, out: 20, cache_read: 30 }),
@@ -178,10 +208,15 @@ test("the usage card includes the account's token windows", async () => {
       accountId: ACCOUNT,
       metadata: { name: ACCOUNT },
     }));
-    assert.equal(usage.windows.length, 3);
-    assert.equal(usage.windows[0].name, "Today");
-    assert.match(usage.windows[0].display, /^390 tokens /);
-    assert.equal(usage.windows[1].name, "mimo-v2.6-flash");
+    assert.equal(usage.windows.length, 2);
+    assert.equal(usage.windows[0].name, "mimo-v2.6-flash");
+    assert.equal(usage.windows[0].amount, 240);
+    assert.equal(usage.windows[0].limit, 240);
+    assert.equal(usage.windows[0].display, "Today · 240 tokens");
+    assert.equal(usage.windows[1].name, "deepseek-v4.1-flash");
+    assert.equal(usage.windows[1].amount, 150);
+    assert.equal(usage.windows[1].limit, 150);
+    assert.equal(usage.windows[1].display, "Today · 150 tokens · 30 cached");
     assert.equal(usage.plan, "OpenCode Zen Free");
   } finally {
     rmSync(dir, { recursive: true, force: true });
