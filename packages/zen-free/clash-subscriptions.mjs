@@ -953,37 +953,85 @@ async function socks5Connect(socket, state, proxyUrl, targetHost, targetPort) {
   }
 }
 
-export async function probeProxyNode(
+// One HTTP request through an HTTP(S) or SOCKS5 proxy: CONNECT for TLS
+// targets, absolute-form for cleartext through an HTTP proxy, SOCKS5 CONNECT
+// for both. Every probe and exit-IP lookup goes through this one path so they
+// cannot drift apart.
+export async function httpRequestViaProxy(
   bindingProxyRef,
   targetUrl,
-  { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, signal } = {},
+  {
+    timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+    signal,
+    method = "GET",
+    headers = {},
+    maxBodyBytes = 512 * 1024,
+  } = {},
 ) {
-  const startedAt = Date.now();
+  if (signal?.aborted) throw new Error("aborted");
+  const proxyUrl = new URL(normalizeCustomProxyUrl(bindingProxyRef));
+  const target = new URL(targetUrl);
+  const targetIsHttps = target.protocol === "https:";
+  const targetPort = Number(target.port) || (targetIsHttps ? 443 : 80);
+  const proxyIsSocks = proxyUrl.protocol === "socks5:" || proxyUrl.protocol === "socks5h:";
+  const proxyIsHttps = proxyUrl.protocol === "https:";
+  const proxyPort = Number(proxyUrl.port) || (proxyIsSocks ? 1080 : proxyIsHttps ? 443 : 80);
+  const path = `${target.pathname || "/"}${target.search || ""}`;
+  const requestHead = (extra = []) =>
+    `${[`Host: ${target.host}`, ...extra, "Connection: close"].join("\r\n")}\r\n\r\n`;
+
   let socket = null;
   let activeSocket = null;
   let timer = null;
-
   const abortAll = () => {
     try {
-      activeSocket?.destroy(new Error("probe aborted"));
-      socket?.destroy(new Error("probe aborted"));
+      activeSocket?.destroy(new Error("aborted"));
+      socket?.destroy(new Error("aborted"));
     } catch {}
   };
-
-  if (signal?.aborted) {
-    return { ok: false, latencyMs: 0, error: "aborted" };
-  }
   signal?.addEventListener("abort", abortAll, { once: true });
 
   try {
-    const proxyUrl = new URL(normalizeCustomProxyUrl(bindingProxyRef));
-    const target = new URL(targetUrl);
-    const targetIsHttps = target.protocol === "https:";
-    const targetPort = Number(target.port) || (targetIsHttps ? 443 : 80);
-    const proxyIsSocks = proxyUrl.protocol === "socks5:" || proxyUrl.protocol === "socks5h:";
-    const proxyIsHttps = proxyUrl.protocol === "https:";
-    const proxyPort =
-      Number(proxyUrl.port) || (proxyIsSocks ? 1080 : proxyIsHttps ? 443 : 80);
+    const work = (async () => {
+      socket = await connectSocket(proxyUrl.hostname, proxyPort, proxyIsHttps);
+      activeSocket = socket;
+      const state = { buf: Buffer.alloc(0) };
+      const custom = Object.entries(headers ?? {})
+        .filter(([, value]) => value !== undefined && value !== null)
+        .map(([key, value]) => `${key}: ${value}`);
+      if (proxyIsSocks) {
+        await socks5Connect(socket, state, proxyUrl, target.hostname, targetPort);
+        if (targetIsHttps) {
+          activeSocket = await upgradeToTls(socket, target.hostname);
+          state.buf = Buffer.alloc(0);
+        }
+        activeSocket.write(`${method} ${path} HTTP/1.1\r\n${requestHead(custom)}`);
+      } else {
+        const user = proxyUrl.username ? decodeURIComponent(proxyUrl.username) : "";
+        const pass = proxyUrl.password ? decodeURIComponent(proxyUrl.password) : "";
+        const authHeader =
+          user || pass
+            ? `Proxy-Authorization: Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`
+            : "";
+        if (targetIsHttps) {
+          socket.write(
+            `CONNECT ${target.hostname}:${targetPort} HTTP/1.1\r\nHost: ${target.hostname}:${targetPort}\r\n${authHeader ? `${authHeader}\r\n` : ""}Connection: keep-alive\r\n\r\n`,
+          );
+          const connectResp = await readUntilDelimiter(socket, Buffer.from("\r\n\r\n"), 16384, state);
+          const statusLine = connectResp.toString("latin1").split("\r\n")[0] ?? "";
+          if (!/^HTTP\/\d\.\d\s+200\b/.test(statusLine)) {
+            throw new Error(`HTTP CONNECT rejected: ${statusLine.slice(0, 60)}`);
+          }
+          activeSocket = await upgradeToTls(socket, target.hostname);
+          state.buf = Buffer.alloc(0);
+          activeSocket.write(`${method} ${path} HTTP/1.1\r\n${requestHead(custom)}`);
+        } else {
+          const head = requestHead(authHeader ? [...custom, authHeader] : custom);
+          socket.write(`${method} ${target.href} HTTP/1.1\r\n${head}`);
+        }
+      }
+      return await readHttpResponse(activeSocket, state, maxBodyBytes);
+    })();
 
     const timeoutPromise = new Promise((_, reject) => {
       timer = setTimeout(() => {
@@ -993,78 +1041,7 @@ export async function probeProxyNode(
       timer.unref?.();
     });
 
-    const probeWork = (async () => {
-      socket = await connectSocket(proxyUrl.hostname, proxyPort, proxyIsHttps);
-      activeSocket = socket;
-      const state = { buf: Buffer.alloc(0) };
-      const reqHeaders = [
-        `Host: ${target.host}`,
-        "Authorization: Bearer public",
-        "X-Opencode-Client: cli",
-        "Accept: application/json",
-        "Connection: close",
-      ];
-
-      if (proxyIsSocks) {
-        await socks5Connect(socket, state, proxyUrl, target.hostname, targetPort);
-        if (targetIsHttps) {
-          activeSocket = await upgradeToTls(socket, target.hostname);
-          state.buf = Buffer.alloc(0);
-        }
-        const path = `${target.pathname || "/"}${target.search || ""}`;
-        activeSocket.write(`GET ${path} HTTP/1.1\r\n${reqHeaders.join("\r\n")}\r\n\r\n`);
-      } else {
-        const user = proxyUrl.username ? decodeURIComponent(proxyUrl.username) : "";
-        const pass = proxyUrl.password ? decodeURIComponent(proxyUrl.password) : "";
-        const authLine =
-          user || pass
-            ? `Proxy-Authorization: Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}\r\n`
-            : "";
-
-        if (targetIsHttps) {
-          socket.write(
-            `CONNECT ${target.hostname}:${targetPort} HTTP/1.1\r\nHost: ${target.hostname}:${targetPort}\r\n${authLine}Connection: keep-alive\r\n\r\n`,
-          );
-          const connectResp = await readUntilDelimiter(socket, Buffer.from("\r\n\r\n"), 16384, state);
-          const statusLine = connectResp.toString("latin1").split("\r\n")[0] ?? "";
-          if (!/^HTTP\/\d\.\d\s+200\b/.test(statusLine)) {
-            throw new Error(`HTTP CONNECT rejected: ${statusLine.slice(0, 60)}`);
-          }
-          activeSocket = await upgradeToTls(socket, target.hostname);
-          state.buf = Buffer.alloc(0);
-          const path = `${target.pathname || "/"}${target.search || ""}`;
-          activeSocket.write(`GET ${path} HTTP/1.1\r\n${reqHeaders.join("\r\n")}\r\n\r\n`);
-        } else {
-          // Plain HTTP request through HTTP proxy
-          activeSocket.write(
-            `GET ${target.href} HTTP/1.1\r\n${reqHeaders.join("\r\n")}\r\n${authLine}\r\n`,
-          );
-        }
-      }
-
-      const resp = await readHttpResponse(activeSocket, state);
-      if (resp.status !== 200) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(resp.body);
-      } catch {
-        throw new Error("non-JSON response");
-      }
-      if (!Array.isArray(parsed?.data)) {
-        throw new Error("invalid models payload");
-      }
-      return { ok: true, latencyMs: Math.max(1, Date.now() - startedAt) };
-    })();
-
-    return await Promise.race([probeWork, timeoutPromise]);
-  } catch (error) {
-    return {
-      ok: false,
-      latencyMs: Math.max(1, Date.now() - startedAt),
-      error: error?.message || "probe failed",
-    };
+    return await Promise.race([work, timeoutPromise]);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abortAll);
@@ -1072,6 +1049,41 @@ export async function probeProxyNode(
       activeSocket?.destroy();
       socket?.destroy();
     } catch {}
+  }
+}
+
+export async function probeProxyNode(
+  bindingProxyRef,
+  targetUrl,
+  { timeoutMs = DEFAULT_PROBE_TIMEOUT_MS, signal } = {},
+) {
+  if (signal?.aborted) return { ok: false, latencyMs: 0, error: "aborted" };
+  const startedAt = Date.now();
+  try {
+    const response = await httpRequestViaProxy(bindingProxyRef, targetUrl, {
+      timeoutMs,
+      signal,
+      headers: {
+        Authorization: "Bearer public",
+        "X-Opencode-Client": "cli",
+        Accept: "application/json",
+      },
+    });
+    if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+    let parsed;
+    try {
+      parsed = JSON.parse(response.body);
+    } catch {
+      throw new Error("non-JSON response");
+    }
+    if (!Array.isArray(parsed?.data)) throw new Error("invalid models payload");
+    return { ok: true, latencyMs: Math.max(1, Date.now() - startedAt) };
+  } catch (error) {
+    return {
+      ok: false,
+      latencyMs: Math.max(1, Date.now() - startedAt),
+      error: error?.message || "probe failed",
+    };
   }
 }
 
@@ -1083,6 +1095,7 @@ export async function probeProxyNodes(
     concurrency = DEFAULT_PROBE_CONCURRENCY,
     signal,
     probeNode = probeProxyNode,
+    exitIpProbe,
   } = {},
 ) {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
@@ -1097,11 +1110,28 @@ export async function probeProxyNodes(
       const node = nodes[idx];
       const checkedAt = Date.now();
       const res = await probeNode(node.bindingProxyRef, targetUrl, { timeoutMs, signal });
+      // A node that answers is asked where it answers from: two nodes behind
+      // one egress IP share one free allowance, so only one of them is worth
+      // a slot. The lookup is best-effort; a node that cannot say keeps its
+      // own slot and is never deduped away.
+      let exitIp = "";
+      let exitIpError = "";
+      if (res?.ok && typeof exitIpProbe === "function" && !signal?.aborted) {
+        try {
+          const ipRes = await exitIpProbe(node.bindingProxyRef, { timeoutMs, signal });
+          if (ipRes?.ok && typeof ipRes.ip === "string" && ipRes.ip) exitIp = ipRes.ip;
+          else exitIpError = String(ipRes?.error ?? "exit ip probe failed");
+        } catch (error) {
+          exitIpError = String(error?.message ?? "exit ip probe failed");
+        }
+      }
       results[idx] = {
         ...node,
         healthy: Boolean(res?.ok),
         latencyMs: Number.isFinite(res?.latencyMs) ? Math.max(1, Math.round(res.latencyMs)) : 0,
         lastError: res?.ok ? "" : String(res?.error ?? "probe failed"),
+        exitIp,
+        exitIpError,
         checkedAt,
       };
     }
@@ -1226,6 +1256,23 @@ function clampInt(raw, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.trunc(n)));
 }
 
+// Keep the first node seen per egress IP: slots are allowances, and two nodes
+// leaving from one address share one. Nodes whose exit IP could not be read
+// have no key and are all kept.
+export function dedupeNodesByExitIp(nodes) {
+  const seen = new Set();
+  const kept = [];
+  for (const node of nodes ?? []) {
+    const ip = typeof node?.exitIp === "string" ? node.exitIp.trim() : "";
+    if (ip) {
+      if (seen.has(ip)) continue;
+      seen.add(ip);
+    }
+    kept.push(node);
+  }
+  return kept;
+}
+
 function selectNodesForRound(healthyNodes, slotCount, cursor) {
   if (healthyNodes.length === 0 || slotCount <= 0) return [];
   // Strict 1-to-1 invariant: never assign the same proxy node to multiple slots.
@@ -1314,6 +1361,7 @@ async function applySlotsToMagpie({
         clashSlotIndex: slotIndex,
         clashNodeName: node.name,
         clashLatencyMs: node.latencyMs ?? 0,
+        clashExitIp: node.exitIp ?? "",
         clashRotatedAt: now,
         clashExpire: sub.userinfo?.expire ?? 0,
       },
@@ -1337,6 +1385,7 @@ async function applySlotsToMagpie({
       proxyId: node.proxyId,
       storedProxyRef: node.storedProxyRef,
       latencyMs: node.latencyMs ?? 0,
+      exitIp: node.exitIp ?? "",
       assignedAt: now,
     });
   }
@@ -1425,6 +1474,7 @@ export async function importOrUpdateClashSubscription({
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
   probeNode = probeProxyNode,
+  exitIpProbe,
 }) {
   if (!magpieDir) {
     return { ok: false, error: "未检测到 Magpie 配置目录，无法保存 Clash 订阅配置。" };
@@ -1460,11 +1510,15 @@ export async function importOrUpdateClashSubscription({
     concurrency: probeConcurrency,
     signal,
     probeNode,
+    ...(exitIpProbe ? { exitIpProbe } : {}),
   });
 
   const healthyNodes = probed
     .filter((n) => n.healthy)
     .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999));
+  // Slots are per-egress-IP allowances: nodes sharing one address collapse to
+  // the fastest of them before slots are picked.
+  const distinctNodes = dedupeNodesByExitIp(healthyNodes);
   const unhealthyNodes = probed.filter((n) => !n.healthy);
 
   if (healthyNodes.length === 0) {
@@ -1479,7 +1533,7 @@ export async function importOrUpdateClashSubscription({
   const subId = stableSubscriptionId(fetched.source);
   const finalName = sanitizeAccountLabel(name) || fetched.defaultTitle || "Clash Sub";
   const desiredSlots = clampInt(slotCount, DEFAULT_SLOT_COUNT, 1, MAX_SLOT_COUNT);
-  const activeSlotCount = Math.min(desiredSlots, healthyNodes.length);
+  const activeSlotCount = Math.min(desiredSlots, distinctNodes.length);
   const rotateMin = clampInt(rotateEveryMin, DEFAULT_ROTATE_EVERY_MIN, 0, 10080);
   const refreshMin = clampInt(
     refreshEveryMin,
@@ -1511,7 +1565,7 @@ export async function importOrUpdateClashSubscription({
     lastError: "",
   };
 
-  const picked = selectNodesForRound(healthyNodes, activeSlotCount, 0);
+  const picked = selectNodesForRound(distinctNodes, activeSlotCount, 0);
   const applied = await applySlotsToMagpie({
     magpieDir,
     sub: nextSubDraft,
@@ -1540,6 +1594,7 @@ export async function importOrUpdateClashSubscription({
     subscription: nextSubDraft,
     primary: applied.primary,
     healthyCount: healthyNodes.length,
+    distinctCount: distinctNodes.length,
     probedCount: probed.length,
     skippedNonHttpCount: parsed.skippedNonHttpCount,
     activeSlots: applied.slots.length,
@@ -1567,6 +1622,7 @@ export async function updateClashSubscriptionSettings({
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
   probeNode = probeProxyNode,
+  exitIpProbe,
   now = Date.now(),
 }) {
   if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。" };
@@ -1626,10 +1682,13 @@ export async function updateClashSubscriptionSettings({
       probeTimeoutMs,
       probeConcurrency,
       probeNode,
+      ...(exitIpProbe ? { exitIpProbe } : {}),
     });
   }
 
-  const healthyNodes = (sub.nodes ?? []).filter((n) => n?.healthy && n?.bindingProxyRef);
+  const healthyNodes = dedupeNodesByExitIp(
+    (sub.nodes ?? []).filter((n) => n?.healthy && n?.bindingProxyRef),
+  );
   if (healthyNodes.length === 0) {
     return {
       ok: false,
@@ -1756,7 +1815,9 @@ export async function rotateClashSubscriptions({
   let rotatedSlots = 0;
 
   for (const sub of targets) {
-    const healthyNodes = (sub.nodes ?? []).filter((n) => n?.healthy && n?.bindingProxyRef);
+    const healthyNodes = dedupeNodesByExitIp(
+      (sub.nodes ?? []).filter((n) => n?.healthy && n?.bindingProxyRef),
+    );
     if (healthyNodes.length === 0) {
       details.push({ id: sub.id, name: sub.name, rotated: 0, healthyCount: 0, note: "无可用节点" });
       continue;
@@ -1767,7 +1828,6 @@ export async function rotateClashSubscriptions({
     const step = healthyNodes.length > activeCount ? activeCount : 1;
     const nextCursor = healthyNodes.length > 1 ? (currentCursor + step) % healthyNodes.length : 0;
     const picked = selectNodesForRound(healthyNodes, activeCount, nextCursor);
-
     const applied = await applySlotsToMagpie({
       magpieDir,
       sub,
@@ -1826,6 +1886,7 @@ export async function refreshClashSubscriptions({
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
   probeNode = probeProxyNode,
+  exitIpProbe,
   now = Date.now(),
 }) {
   if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。" };
@@ -1853,10 +1914,12 @@ export async function refreshClashSubscriptions({
         concurrency: probeConcurrency,
         signal,
         probeNode,
+        ...(exitIpProbe ? { exitIpProbe } : {}),
       });
       const healthyNodes = probed
         .filter((n) => n.healthy)
         .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999));
+      const distinctNodes = dedupeNodesByExitIp(healthyNodes);
       const unhealthyNodes = probed.filter((n) => !n.healthy);
 
       if (healthyNodes.length === 0) {
@@ -1874,9 +1937,9 @@ export async function refreshClashSubscriptions({
       }
 
       const desiredSlots = Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT);
-      const activeCount = Math.min(desiredSlots, healthyNodes.length);
-      const nextCursor = Number.isInteger(sub.cursor) ? sub.cursor % healthyNodes.length : 0;
-      const picked = selectNodesForRound(healthyNodes, activeCount, nextCursor);
+      const activeCount = Math.min(desiredSlots, distinctNodes.length);
+      const nextCursor = Number.isInteger(sub.cursor) ? sub.cursor % distinctNodes.length : 0;
+      const picked = selectNodesForRound(distinctNodes, activeCount, nextCursor);
 
       const draftSub = {
         ...sub,
@@ -1908,6 +1971,7 @@ export async function refreshClashSubscriptions({
         name: sub.name,
         ok: true,
         healthyCount: healthyNodes.length,
+        distinctCount: distinctNodes.length,
         probedCount: probed.length,
         activeSlots: applied.slots.length,
         removed: applied.removed,
@@ -1949,6 +2013,7 @@ export async function maintainDueClashSubscriptions({
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
   probeNode = probeProxyNode,
+  exitIpProbe,
 }) {
   if (!magpieDir) return { refreshed: 0, rotated: 0 };
   const subs = readClashSubscriptions(magpieDir);
@@ -1972,6 +2037,7 @@ export async function maintainDueClashSubscriptions({
         probeTimeoutMs,
         probeConcurrency,
         probeNode,
+        ...(exitIpProbe ? { exitIpProbe } : {}),
         now,
       });
       if (res.ok) refreshed++;
@@ -2079,6 +2145,7 @@ export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()
 
   const nodeName = slot?.nodeName || auth?.metadata?.clashNodeName || auth?.metadata?.proxyName || "";
   const latencyMs = Number(slot?.latencyMs ?? auth?.metadata?.clashLatencyMs ?? 0);
+  const exitIp = String(slot?.exitIp || auth?.metadata?.clashExitIp || "");
   const healthyCount = (sub.nodes ?? []).filter((n) => n?.healthy).length;
   const totalCount = (sub.nodes ?? []).length;
 
@@ -2092,6 +2159,7 @@ export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()
     "OpenCode Zen Free",
     sub.name,
     nodeName ? (latencyMs > 0 ? `${nodeName} (${latencyMs}ms)` : nodeName) : "",
+    exitIp ? `出口 ${exitIp}` : "",
     totalCount > 0 ? `可用 ${healthyCount}/${totalCount}` : "",
     expired ? `订阅已到期 (${expireDateText})` : expireDateText ? `到期 ${expireDateText}` : "",
   ].filter(Boolean);
