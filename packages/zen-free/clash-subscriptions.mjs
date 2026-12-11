@@ -16,8 +16,10 @@ import {
   persistExtraAccounts,
   readJsonFileForRead,
   readZenFreeAccounts,
+  removeAccountsFromMagpie,
   sanitizeAccountLabel,
   sanitizeProxyUrl,
+  unbindAccountProxies,
   withFileLock,
   writeJsonDurableWithBackup,
 } from "./magpie-proxies.mjs";
@@ -1211,10 +1213,11 @@ function stableSubscriptionId(source) {
 }
 
 function formatSlotAccountName(subName, slotIndex, totalSlots) {
-  const base = sanitizeAccountLabel(subName) || "Clash";
-  if (totalSlots <= 1) return base;
+  const clean = sanitizeAccountLabel(subName) || "Clash";
+  const tagged = clean.startsWith("[") && clean.endsWith("]") ? clean : `[${clean}]`;
+  if (totalSlots <= 1) return tagged;
   const width = totalSlots >= 100 ? 3 : 2;
-  return `${base} #${String(slotIndex).padStart(width, "0")}`;
+  return `${tagged} #${String(slotIndex).padStart(width, "0")}`;
 }
 
 function clampInt(raw, fallback, min, max) {
@@ -1241,17 +1244,22 @@ async function applySlotsToMagpie({
   isMagpieHost = false,
   currentSlot = "",
   returnPrimary = false,
+  pruneExcess = false,
+  renameSlots = false,
   pluginProviderId = "opencode-zen-free",
   now = Date.now(),
 }) {
   const existing = readZenFreeAccounts(magpieDir, pluginProviderId);
   const existingBySlot = new Map(existing.map((item) => [item.slotKey, item]));
+  const subExisting = existing.filter((item) => item.auth?.metadata?.clashSubId === sub.id);
   const usedSlots = new Set(existing.map((item) => item.slotKey));
   const usedLowerNames = new Set(existing.map((item) => item.lowerName).filter(Boolean));
 
   const targetCount = pickedNodes.length;
   const plan = [];
   const nextSlotsMeta = [];
+  const keptSlotKeys = new Set();
+  const staleProxyNames = [];
 
   for (let i = 0; i < targetCount; i++) {
     const slotIndex = i + 1;
@@ -1262,19 +1270,26 @@ async function applySlotsToMagpie({
 
     // Match existing account for this fixed slot (by clashSubId + clashSlotIndex first, then stored slotKey/accountName)
     const match =
-      existing.find(
-        (item) =>
-          item.auth?.metadata?.clashSubId === sub.id &&
-          Number(item.auth?.metadata?.clashSlotIndex) === slotIndex,
-      ) ??
+      subExisting.find((item) => Number(item.auth?.metadata?.clashSlotIndex) === slotIndex) ??
       (prevSlotMeta?.slotKey ? existingBySlot.get(prevSlotMeta.slotKey) : undefined) ??
       (prevSlotMeta?.accountName
         ? existing.find((item) => item.lowerName === prevSlotMeta.accountName.toLowerCase())
         : undefined);
 
     const desiredName = formatSlotAccountName(sub.name, slotIndex, targetCount);
-    const accountName =
-      match?.accountName || allocateAccountName(desiredName, usedLowerNames, sub.id);
+    let accountName;
+    if (match && !renameSlots) {
+      accountName = match.accountName || allocateAccountName(desiredName, usedLowerNames, sub.id);
+    } else if (match && renameSlots) {
+      if (match.lowerName) usedLowerNames.delete(match.lowerName);
+      accountName = allocateAccountName(desiredName, usedLowerNames, sub.id);
+      if (match.accountName && match.accountName.toLowerCase() !== accountName.toLowerCase()) {
+        staleProxyNames.push(match.accountName);
+      }
+    } else {
+      accountName = allocateAccountName(desiredName, usedLowerNames, sub.id);
+    }
+
     const slotKey =
       match?.slotKey ||
       allocateSlotKey(
@@ -1283,6 +1298,7 @@ async function applySlotsToMagpie({
         currentSlot,
         `${sub.id}${String(slotIndex).padStart(2, "0")}`,
       );
+    keptSlotKeys.add(slotKey);
 
     const auth = buildAccountAuth({
       accountName,
@@ -1323,6 +1339,38 @@ async function applySlotsToMagpie({
     });
   }
 
+  // Prune excess slots when shrinking slotCount (remove from plugin-auth.json & providers.json)
+  let removedSlots = 0;
+  if (pruneExcess) {
+    const excessItems = subExisting.filter((item) => !keptSlotKeys.has(item.slotKey));
+    const excessKeys = excessItems.map((item) => item.slotKey);
+    for (const item of excessItems) {
+      if (item.accountName) staleProxyNames.push(item.accountName);
+    }
+    for (const oldSlot of sub.slots ?? []) {
+      if (Number(oldSlot?.index) > targetCount && oldSlot?.accountName) {
+        staleProxyNames.push(oldSlot.accountName);
+      }
+    }
+    if (excessKeys.length > 0) {
+      removedSlots = await removeAccountsFromMagpie({
+        magpieDir,
+        client,
+        isMagpieHost,
+        pluginProviderId,
+        currentSlot,
+        slotKeys: excessKeys,
+      });
+    }
+  }
+
+  // Clean old proxy bindings (from renames or pruned excess slots) before binding new slots
+  const activeLower = new Set(plan.map((item) => item.accountName.toLowerCase()));
+  const namesToUnbind = staleProxyNames.filter((n) => n && !activeLower.has(n.toLowerCase()));
+  if (namesToUnbind.length > 0) {
+    unbindAccountProxies(magpieDir, namesToUnbind, pluginProviderId);
+  }
+
   // Bind all fixed slots directly in providers.json (accountProxies) without touching settings.json.
   bindAccountProxies(
     magpieDir,
@@ -1354,7 +1402,7 @@ async function applySlotsToMagpie({
     entries: toPersist,
   });
 
-  return { plan, primary, slots: nextSlotsMeta };
+  return { plan, primary, slots: nextSlotsMeta, removed: removedSlots };
 }
 
 export async function importOrUpdateClashSubscription({
@@ -1470,6 +1518,8 @@ export async function importOrUpdateClashSubscription({
     isMagpieHost,
     currentSlot,
     returnPrimary,
+    pruneExcess: true,
+    renameSlots: Boolean(prevSub && prevSub.name !== finalName),
     pluginProviderId,
     now,
   });
@@ -1493,6 +1543,191 @@ export async function importOrUpdateClashSubscription({
     activeSlots: applied.slots.length,
     added: applied.plan.filter((p) => p.status === "added").length,
     updated: applied.plan.filter((p) => p.status === "updated").length,
+    removed: applied.removed,
+  };
+}
+
+export async function updateClashSubscriptionSettings({
+  magpieDir,
+  subscriptionId,
+  name,
+  slotCount,
+  filter,
+  rotateEveryMin,
+  refreshEveryMin,
+  baseURL = "https://opencode.ai/inference/v1",
+  client,
+  isMagpieHost = false,
+  currentSlot = "",
+  returnPrimary = false,
+  pluginProviderId = "opencode-zen-free",
+  signal,
+  probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
+  probeNode = probeProxyNode,
+  now = Date.now(),
+}) {
+  if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。" };
+  const allSubs = readClashSubscriptions(magpieDir);
+  const sub = allSubs.find((s) => s.id === subscriptionId);
+  if (!sub) return { ok: false, error: `未找到 ID 为 ${subscriptionId} 的 Clash 订阅。` };
+
+  const rawName = typeof name === "string" ? name.trim() : "";
+  const nextName = rawName ? sanitizeAccountLabel(rawName) || sub.name : sub.name;
+  const renameSlots = nextName !== sub.name;
+
+  const rawSlotCount = slotCount === undefined || slotCount === null ? "" : String(slotCount).trim();
+  const nextSlotCount = rawSlotCount
+    ? clampInt(rawSlotCount, sub.slotCount || DEFAULT_SLOT_COUNT, 1, MAX_SLOT_COUNT)
+    : Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT);
+
+  const rawFilter = typeof filter === "string" ? filter.trim() : "";
+  let nextFilter = sub.filter ?? "";
+  let filterChanged = false;
+  if (rawFilter === "-" || rawFilter.toLowerCase() === "clear" || rawFilter === "清空") {
+    nextFilter = "";
+    filterChanged = nextFilter !== (sub.filter ?? "");
+  } else if (rawFilter) {
+    nextFilter = rawFilter;
+    filterChanged = nextFilter !== (sub.filter ?? "");
+  }
+
+  const rawRotate =
+    rotateEveryMin === undefined || rotateEveryMin === null ? "" : String(rotateEveryMin).trim();
+  const nextRotateMin = rawRotate
+    ? clampInt(rawRotate, sub.rotateEveryMin ?? DEFAULT_ROTATE_EVERY_MIN, 0, 10080)
+    : Number(sub.rotateEveryMin ?? DEFAULT_ROTATE_EVERY_MIN);
+
+  const rawRefresh =
+    refreshEveryMin === undefined || refreshEveryMin === null ? "" : String(refreshEveryMin).trim();
+  const nextRefreshMin = rawRefresh
+    ? clampInt(rawRefresh, sub.refreshEveryMin ?? DEFAULT_REFRESH_EVERY_MIN, 10, 10080)
+    : Number(sub.refreshEveryMin ?? DEFAULT_REFRESH_EVERY_MIN);
+
+  // If filter changed, re-fetch & re-probe so the active pool matches the new filter accurately.
+  if (filterChanged) {
+    return importOrUpdateClashSubscription({
+      magpieDir,
+      url: sub.url,
+      name: nextName,
+      slotCount: nextSlotCount,
+      filter: nextFilter,
+      rotateEveryMin: nextRotateMin,
+      refreshEveryMin: nextRefreshMin,
+      baseURL,
+      client,
+      isMagpieHost,
+      currentSlot,
+      returnPrimary,
+      pluginProviderId,
+      signal,
+      probeTimeoutMs,
+      probeConcurrency,
+      probeNode,
+    });
+  }
+
+  const healthyNodes = (sub.nodes ?? []).filter((n) => n?.healthy && n?.bindingProxyRef);
+  if (healthyNodes.length === 0) {
+    return {
+      ok: false,
+      error: `订阅「${sub.name}」当前没有可用节点，请先刷新订阅并测活。`,
+    };
+  }
+
+  const activeSlotCount = Math.min(nextSlotCount, healthyNodes.length);
+  const cursor = Number.isInteger(sub.cursor) ? sub.cursor % healthyNodes.length : 0;
+  const picked = selectNodesForRound(healthyNodes, activeSlotCount, cursor);
+
+  const updatedDraft = {
+    ...sub,
+    name: nextName,
+    slotCount: nextSlotCount,
+    filter: nextFilter,
+    rotateEveryMin: nextRotateMin,
+    refreshEveryMin: nextRefreshMin,
+    cursor,
+  };
+
+  const applied = await applySlotsToMagpie({
+    magpieDir,
+    sub: updatedDraft,
+    pickedNodes: picked,
+    client,
+    isMagpieHost,
+    currentSlot,
+    returnPrimary,
+    pruneExcess: true,
+    renameSlots,
+    pluginProviderId,
+    now,
+  });
+  updatedDraft.slots = applied.slots;
+
+  await updateClashSubscriptionsFile(magpieDir, (subs) => ({
+    subscriptions: subs.map((s) => (s.id === updatedDraft.id ? updatedDraft : s)),
+    value: updatedDraft,
+  }));
+
+  return {
+    ok: true,
+    subscription: updatedDraft,
+    primary: applied.primary,
+    healthyCount: healthyNodes.length,
+    activeSlots: applied.slots.length,
+    added: applied.plan.filter((p) => p.status === "added").length,
+    updated: applied.plan.filter((p) => p.status === "updated").length,
+    removed: applied.removed,
+  };
+}
+
+export async function deleteClashSubscription({
+  magpieDir,
+  subscriptionId,
+  client,
+  isMagpieHost = false,
+  currentSlot = "",
+  pluginProviderId = "opencode-zen-free",
+}) {
+  if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。" };
+  const allSubs = readClashSubscriptions(magpieDir);
+  const sub = allSubs.find((s) => s.id === subscriptionId);
+  if (!sub) return { ok: false, error: `未找到 ID 为 ${subscriptionId} 的 Clash 订阅。` };
+
+  const existing = readZenFreeAccounts(magpieDir, pluginProviderId);
+  const matchingAccounts = existing.filter((item) => item.auth?.metadata?.clashSubId === sub.id);
+
+  const slotKeys = new Set(matchingAccounts.map((item) => item.slotKey));
+  const accountNames = new Set(matchingAccounts.map((item) => item.accountName).filter(Boolean));
+  for (const s of sub.slots ?? []) {
+    if (s?.slotKey && existing.some((item) => item.slotKey === s.slotKey)) {
+      slotKeys.add(s.slotKey);
+    }
+    if (s?.accountName) accountNames.add(s.accountName);
+  }
+
+  const removedSlots = await removeAccountsFromMagpie({
+    magpieDir,
+    client,
+    isMagpieHost,
+    pluginProviderId,
+    currentSlot,
+    slotKeys: [...slotKeys],
+  });
+  if (accountNames.size > 0) {
+    unbindAccountProxies(magpieDir, [...accountNames], pluginProviderId);
+  }
+
+  await updateClashSubscriptionsFile(magpieDir, (subs) => ({
+    subscriptions: subs.filter((s) => s.id !== sub.id),
+    value: null,
+  }));
+
+  return {
+    ok: true,
+    subscriptionId: sub.id,
+    subscriptionName: sub.name,
+    removedSlots,
   };
 }
 
@@ -1754,6 +1989,62 @@ export async function maintainDueClashSubscriptions({
 
 function bytesToGB(bytes) {
   return Math.round((Number(bytes || 0) / (1024 ** 3)) * 100) / 100;
+}
+
+export function summarizeClashSubscription(sub, now = Date.now()) {
+  const healthyCount = (sub?.nodes ?? []).filter((n) => n?.healthy).length;
+  const totalCount = (sub?.nodes ?? []).length;
+  const activeSlots = Array.isArray(sub?.slots) ? sub.slots.length : 0;
+  const targetSlots = Number(sub?.slotCount) || activeSlots || DEFAULT_SLOT_COUNT;
+  const rotateMin = Number(sub?.rotateEveryMin) || 0;
+  const expire = Number(sub?.userinfo?.expire) || 0;
+  const expireMs = expire > 0 ? expire * 1000 : 0;
+  const expired = expireMs > 0 && expireMs <= now;
+  const expireDate = expireMs > 0 ? new Date(expireMs).toISOString().slice(0, 10) : "";
+
+  const totalBytes = Number(sub?.userinfo?.total) || 0;
+  const usedBytes = (Number(sub?.userinfo?.upload) || 0) + (Number(sub?.userinfo?.download) || 0);
+  const trafficZh =
+    totalBytes > 0
+      ? `剩余 ${Math.max(0, Math.round((bytesToGB(totalBytes) - bytesToGB(usedBytes)) * 100) / 100)}/${bytesToGB(totalBytes)} GB`
+      : "";
+  const trafficEn =
+    totalBytes > 0
+      ? `${Math.max(0, Math.round((bytesToGB(totalBytes) - bytesToGB(usedBytes)) * 100) / 100)}/${bytesToGB(totalBytes)} GB left`
+      : "";
+
+  const zhLabel = expired
+    ? `[${sub.name}]（已到期 ${expireDate}）`
+    : expireDate
+      ? `[${sub.name}]（到期 ${expireDate}）`
+      : `[${sub.name}]`;
+  const enLabel = expired
+    ? `[${sub.name}] (expired ${expireDate})`
+    : expireDate
+      ? `[${sub.name}] (exp ${expireDate})`
+      : `[${sub.name}]`;
+
+  const zhHint = [
+    `槽位 ${activeSlots}/${targetSlots}`,
+    `可用节点 ${healthyCount}/${totalCount}`,
+    rotateMin > 0 ? `每 ${rotateMin}m 轮转` : "手动轮转",
+    sub?.filter ? `过滤: ${sub.filter}` : "",
+    trafficZh,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const enHint = [
+    `slots ${activeSlots}/${targetSlots}`,
+    `healthy ${healthyCount}/${totalCount}`,
+    rotateMin > 0 ? `rotate ${rotateMin}m` : "manual",
+    sub?.filter ? `filter: ${sub.filter}` : "",
+    trafficEn,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return { enLabel, zhLabel, enHint, zhHint, expired, activeSlots, targetSlots, healthyCount, totalCount };
 }
 
 export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()) {

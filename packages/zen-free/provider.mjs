@@ -36,12 +36,15 @@ import {
   withProxyScheme,
 } from "./magpie-proxies.mjs";
 import {
+  deleteClashSubscription,
   describeClashSubscriptionUsage,
   importOrUpdateClashSubscription,
   maintainDueClashSubscriptions,
   readClashSubscriptions,
   refreshClashSubscriptions,
   rotateClashSubscriptions,
+  summarizeClashSubscription,
+  updateClashSubscriptionSettings,
 } from "./clash-subscriptions.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
@@ -1008,6 +1011,53 @@ async function server(_input, options = {}) {
       required: false,
     },
   ];
+  const clashManagePromptStatic = [
+    {
+      type: "select",
+      key: "subId",
+      message: "Select a Clash subscription to manage",
+      options: [{ value: "__none__", label: "No Clash subscriptions yet" }],
+    },
+    {
+      type: "select",
+      key: "operation",
+      message: "Choose an action for this subscription",
+      options: [
+        { value: "edit", label: "Edit name / slots / filter / rotation" },
+        { value: "rotate", label: "Rotate nodes now" },
+        { value: "refresh", label: "Refresh subscription & re-probe nodes" },
+        { value: "delete", label: "Delete subscription & all its slot accounts" },
+      ],
+    },
+    {
+      type: "text",
+      key: "name",
+      message: "New subscription name (leave blank to keep current)",
+      required: false,
+      condition: (inputs) => inputs?.operation === "edit",
+    },
+    {
+      type: "text",
+      key: "slotCount",
+      message: "Fixed active slot count (leave blank to keep current; reducing prunes excess slots)",
+      required: false,
+      condition: (inputs) => inputs?.operation === "edit",
+    },
+    {
+      type: "text",
+      key: "filter",
+      message: "Node filter (leave blank to keep current; type '-' to clear)",
+      required: false,
+      condition: (inputs) => inputs?.operation === "edit",
+    },
+    {
+      type: "text",
+      key: "rotateEveryMin",
+      message: "Auto-rotation minutes (leave blank to keep current; 0 = manual only)",
+      required: false,
+      condition: (inputs) => inputs?.operation === "edit",
+    },
+  ];
 
   const probeTimeoutMs =
     Number.isFinite(options.probeTimeoutMs) && options.probeTimeoutMs > 0
@@ -1757,6 +1807,260 @@ async function server(_input, options = {}) {
             return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
           },
         },
+        {
+          type: "api",
+          keyless: true,
+          label: "Manage Clash subscriptions (view / resize / rotate / delete by group)",
+          labels: {
+            zh: "管理已导入的 Clash 订阅（按订阅分组查看 / 扩缩槽位 / 轮转刷新 / 删除）",
+            "zh-TW": "管理已匯入的 Clash 訂閱（按訂閱分組檢視 / 擴縮槽位 / 輪轉重新整理 / 刪除）",
+          },
+          placeholder: "public",
+          prompts: clashManagePromptStatic,
+          async ask(inputs = {}) {
+            const subs = readClashSubscriptions(magpieDir);
+            if (!inputs?.subId) {
+              if (subs.length === 0) {
+                return {
+                  type: "select",
+                  key: "subId",
+                  message: "No Clash subscriptions imported yet (use Method 4 to import first)",
+                  messages: {
+                    zh: "当前尚未导入任何 Clash 订阅（请先使用方式 4 导入订阅链接）",
+                    "zh-TW": "目前尚未匯入任何 Clash 訂閱（請先使用方式 4 匯入訂閱連結）",
+                  },
+                  options: [
+                    {
+                      value: "__none__",
+                      label: "No subscriptions available",
+                      labels: { zh: "暂无已导入的 Clash 订阅", "zh-TW": "暫無已匯入的 Clash 訂閱" },
+                    },
+                  ],
+                };
+              }
+              return {
+                type: "select",
+                key: "subId",
+                message: `Choose a Clash subscription group (${subs.length} saved)`,
+                messages: {
+                  zh: `选择要管理的 Clash 订阅分组（共 ${subs.length} 个订阅）`,
+                  "zh-TW": `選擇要管理的 Clash 訂閱分組（共 ${subs.length} 個訂閱）`,
+                },
+                options: subs.map((sub) => {
+                  const s = summarizeClashSubscription(sub);
+                  return {
+                    value: sub.id,
+                    label: s.enLabel,
+                    labels: { zh: s.zhLabel, "zh-TW": s.zhLabel },
+                    hint: s.enHint,
+                    hints: { zh: s.zhHint, "zh-TW": s.zhHint },
+                  };
+                }),
+              };
+            }
+            if (inputs.subId === "__none__") return null;
+            const target = subs.find((s) => s.id === inputs.subId);
+            if (!target) return null;
+            if (!inputs?.operation) {
+              const s = summarizeClashSubscription(target);
+              return {
+                type: "select",
+                key: "operation",
+                message: `Manage [${target.name}] (${s.enHint})`,
+                messages: {
+                  zh: `管理订阅 [${target.name}]（${s.zhHint}）`,
+                  "zh-TW": `管理訂閱 [${target.name}]（${s.zhHint}）`,
+                },
+                options: [
+                  {
+                    value: "edit",
+                    label: "Edit settings (name / slot count / filter / rotation)",
+                    labels: {
+                      zh: "修改订阅配置（改名 / 调整槽位扩缩容 / 改过滤词 / 改轮转间隔）",
+                      "zh-TW": "修改訂閱設定（改名 / 調整槽位擴縮容 / 改過濾詞 / 改輪轉間隔）",
+                    },
+                    hint: "Reducing slot count automatically deletes excess slot accounts",
+                    hints: {
+                      zh: "调小槽位数会自动清理多余账号，改名会自动同步全部槽位名称",
+                      "zh-TW": "調小槽位數會自動清理多餘帳號，改名會自動同步全部槽位名稱",
+                    },
+                  },
+                  {
+                    value: "rotate",
+                    label: "Rotate this subscription's nodes now",
+                    labels: { zh: "立即轮转该订阅的节点队列", "zh-TW": "立即輪轉該訂閱的節點佇列" },
+                    hint: "Replaces bound proxies in place across this subscription's fixed slots",
+                    hints: {
+                      zh: "原地替换该订阅所有固定槽位绑定的代理节点",
+                      "zh-TW": "原地替換該訂閱所有固定槽位綁定的代理節點",
+                    },
+                  },
+                  {
+                    value: "refresh",
+                    label: "Refresh subscription & re-probe nodes",
+                    labels: { zh: "重新拉取该订阅并测活节点", "zh-TW": "重新拉取該訂閱並測活節點" },
+                    hint: "Updates expiry, traffic and healthy node pool",
+                    hints: {
+                      zh: "更新订阅到期时间、剩余流量并重新检测节点可用性",
+                      "zh-TW": "更新訂閱到期時間、剩餘流量並重新檢測節點可用性",
+                    },
+                  },
+                  {
+                    value: "delete",
+                    label: "Delete this subscription & all its slot accounts",
+                    labels: {
+                      zh: `一键删除 [${target.name}] 及其全部 ${s.activeSlots} 个槽位账号`,
+                      "zh-TW": `一鍵刪除 [${target.name}] 及其全部 ${s.activeSlots} 個槽位帳號`,
+                    },
+                    hint: "Removes all accounts and proxy bindings for this subscription (also available on each slot card)",
+                    hints: {
+                      zh: "删除该订阅全部槽位账号并清理 providers.json 绑定（也可直接在账号卡片点击删除）",
+                      "zh-TW": "刪除該訂閱全部槽位帳號並清理 providers.json 綁定（也可直接在帳號卡片點擊刪除）",
+                    },
+                  },
+                ],
+              };
+            }
+            if (inputs.operation === "edit") {
+              if (!("name" in inputs)) {
+                return {
+                  type: "text",
+                  key: "name",
+                  message: `New subscription name (current: ${target.name})`,
+                  messages: {
+                    zh: `新的订阅名称（当前：${target.name}，留空保持不变）`,
+                    "zh-TW": `新的訂閱名稱（目前：${target.name}，留空保持不變）`,
+                  },
+                  placeholder: target.name,
+                  required: false,
+                };
+              }
+              if (!("slotCount" in inputs)) {
+                return {
+                  type: "text",
+                  key: "slotCount",
+                  message: `Fixed slot count (current: ${target.slotCount ?? 10}, reducing prunes excess slots)`,
+                  messages: {
+                    zh: `固定槽位账号数（当前：${target.slotCount ?? 10}，留空保持不变；调小将自动清理多余槽位）`,
+                    "zh-TW": `固定槽位帳號數（目前：${target.slotCount ?? 10}，留空保持不變；調小將自動清理多餘槽位）`,
+                  },
+                  placeholder: String(target.slotCount ?? 10),
+                  required: false,
+                };
+              }
+              if (!("filter" in inputs)) {
+                return {
+                  type: "text",
+                  key: "filter",
+                  message: `Node filter (current: ${target.filter || "none"}; type '-' to clear)`,
+                  messages: {
+                    zh: `节点过滤规则（当前：${target.filter || "无"}；留空不变，输入 - 清空）`,
+                    "zh-TW": `節點過濾規則（目前：${target.filter || "無"}；留空不變，輸入 - 清空）`,
+                  },
+                  placeholder: target.filter || "留空保持不变，输入 - 清空",
+                  required: false,
+                };
+              }
+              if (!("rotateEveryMin" in inputs)) {
+                return {
+                  type: "text",
+                  key: "rotateEveryMin",
+                  message: `Auto-rotation minutes (current: ${target.rotateEveryMin ?? 60}, 0 = manual)`,
+                  messages: {
+                    zh: `自动轮转间隔分钟数（当前：${target.rotateEveryMin ?? 60}，留空不变，0 关闭自动轮转）`,
+                    "zh-TW": `自動輪轉間隔分鐘數（目前：${target.rotateEveryMin ?? 60}，留空不變，0 關閉自動輪轉）`,
+                  },
+                  placeholder: String(target.rotateEveryMin ?? 60),
+                  required: false,
+                };
+              }
+            }
+            return null;
+          },
+          async authorize(inputs = {}) {
+            if (!inputs?.subId || inputs.subId === "__none__") {
+              return { type: "failed", error: "当前没有可管理的 Clash 订阅，请先使用方式 4 导入。" };
+            }
+            const currentSlot =
+              typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+            const op = inputs.operation || "edit";
+            if (op === "delete") {
+              const del = await deleteClashSubscription({
+                magpieDir,
+                subscriptionId: inputs.subId,
+                client: _input?.client,
+                isMagpieHost,
+                currentSlot,
+                pluginProviderId: PROVIDER,
+              });
+              if (!del.ok) return { type: "failed", error: del.error };
+              const msg = `已删除 Clash 订阅「${del.subscriptionName}」及其全部 ${del.removedSlots} 个槽位账号，并清理对应代理绑定。`;
+              try {
+                await _input?.client?.tui?.showToast?.({
+                  body: { title: "Clash 订阅已删除", message: msg, variant: "success" },
+                });
+              } catch {}
+              // Return non-success so Magpie host does not save a ghost replacement account.
+              return { type: "failed", error: msg };
+            }
+            if (op === "rotate") {
+              const rot = await rotateClashSubscriptions({
+                magpieDir,
+                subscriptionId: inputs.subId,
+                client: _input?.client,
+                isMagpieHost,
+                pluginProviderId: PROVIDER,
+              });
+              if (!rot.ok) return { type: "failed", error: rot.error };
+              const slot1 = readZenFreeAccounts(magpieDir, PROVIDER).find(
+                (item) => item.auth?.metadata?.clashSubId === inputs.subId,
+              );
+              if (!slot1) return { type: "failed", error: "轮转完成，但未找到该订阅的活跃槽位。" };
+              return { type: "success", key: "public", metadata: slot1.auth.metadata };
+            }
+            if (op === "refresh") {
+              const ref = await refreshClashSubscriptions({
+                magpieDir,
+                subscriptionId: inputs.subId,
+                baseURL,
+                client: _input?.client,
+                isMagpieHost,
+                pluginProviderId: PROVIDER,
+                probeTimeoutMs,
+                probeConcurrency,
+                ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+              });
+              if (!ref.ok) {
+                const err = ref.details?.[0]?.error || ref.error || "刷新订阅失败";
+                return { type: "failed", error: err };
+              }
+              const slot1 = readZenFreeAccounts(magpieDir, PROVIDER).find(
+                (item) => item.auth?.metadata?.clashSubId === inputs.subId,
+              );
+              if (!slot1) return { type: "failed", error: "刷新完成，但未找到该订阅的活跃槽位。" };
+              return { type: "success", key: "public", metadata: slot1.auth.metadata };
+            }
+            const updated = await updateClashSubscriptionSettings({
+              magpieDir,
+              subscriptionId: inputs.subId,
+              name: inputs.name,
+              slotCount: inputs.slotCount,
+              filter: inputs.filter,
+              rotateEveryMin: inputs.rotateEveryMin,
+              baseURL,
+              client: _input?.client,
+              isMagpieHost,
+              currentSlot,
+              returnPrimary: true,
+              pluginProviderId: PROVIDER,
+              probeTimeoutMs,
+              probeConcurrency,
+              ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+            });
+            if (!updated.ok) return { type: "failed", error: updated.error };
+            return { type: "success", key: "public", metadata: updated.primary.auth.metadata };
+          },
+        },
       ],
       async loader(getAuth) {
         const auth = await getAuth();
@@ -1863,40 +2167,84 @@ async function server(_input, options = {}) {
       },
       async usage(getAuth) {
         const auth = typeof getAuth === "function" ? await getAuth() : undefined;
-        if (auth?.metadata?.clashSubId) void triggerClashMaintenance();
+        const ownSubId =
+          typeof auth?.metadata?.clashSubId === "string" ? auth.metadata.clashSubId.trim() : "";
+        if (ownSubId) void triggerClashMaintenance();
         const clashUsage = describeClashSubscriptionUsage(magpieDir, auth);
-        const hasClashSubs = readClashSubscriptions(magpieDir).length > 0;
+        const allSubs = readClashSubscriptions(magpieDir);
+        const ownSub = ownSubId ? allSubs.find((s) => s.id === ownSubId) : null;
+        const hasClashSubs = allSubs.length > 0;
         const actions = hasCardActions
-          ? [
-              {
-                id: "sync-proxies",
-                label: "Sync Magpie proxies",
-                labels: {
-                  zh: "同步 Magpie 代理账号",
-                  "zh-TW": "同步 Magpie 代理帳號",
+          ? ownSub
+            ? [
+                {
+                  id: "rotate-clash",
+                  label: "Rotate this subscription",
+                  labels: {
+                    zh: "立即轮转本订阅节点",
+                    "zh-TW": "立即輪轉本訂閱節點",
+                  },
                 },
-              },
-              ...(hasClashSubs
-                ? [
-                    {
-                      id: "rotate-clash",
-                      label: "Rotate Clash nodes now",
-                      labels: {
-                        zh: "立即轮转订阅节点",
-                        "zh-TW": "立即輪轉訂閱節點",
+                {
+                  id: "refresh-clash",
+                  label: "Refresh this subscription",
+                  labels: {
+                    zh: "刷新本订阅并测活",
+                    "zh-TW": "重新整理本訂閱並測活",
+                  },
+                },
+                {
+                  id: "remove-clash",
+                  label: "Delete subscription & slots",
+                  labels: {
+                    zh: "删除本订阅及全部槽位",
+                    "zh-TW": "刪除本訂閱及全部槽位",
+                  },
+                  confirm: `Delete Clash subscription [${ownSub.name}] and all ${ownSub.slots?.length || 0} slot account(s)?`,
+                  confirms: {
+                    zh: `确定要删除 Clash 订阅「${ownSub.name}」及其全部 ${ownSub.slots?.length || 0} 个槽位账号，并清理对应代理绑定吗？`,
+                    "zh-TW": `確定要刪除 Clash 訂閱「${ownSub.name}」及其全部 ${ownSub.slots?.length || 0} 個槽位帳號，並清理對應代理綁定嗎？`,
+                  },
+                },
+                {
+                  id: "sync-proxies",
+                  label: "Sync Magpie proxies",
+                  labels: {
+                    zh: "同步 Magpie 代理账号",
+                    "zh-TW": "同步 Magpie 代理帳號",
+                  },
+                },
+              ]
+            : [
+                {
+                  id: "sync-proxies",
+                  label: "Sync Magpie proxies",
+                  labels: {
+                    zh: "同步 Magpie 代理账号",
+                    "zh-TW": "同步 Magpie 代理帳號",
+                  },
+                },
+                ...(hasClashSubs
+                  ? [
+                      {
+                        id: "rotate-clash",
+                        label: "Rotate all Clash subs",
+                        labels: {
+                          zh: "轮转全部订阅节点",
+                          "zh-TW": "輪轉全部訂閱節點",
+                        },
                       },
-                    },
-                    {
-                      id: "refresh-clash",
-                      label: "Refresh Clash subscriptions",
-                      labels: {
-                        zh: "刷新 Clash 订阅并测活",
-                        "zh-TW": "重新整理 Clash 訂閱並測活",
+                      {
+                        id: "refresh-clash",
+                        label: "Refresh all Clash subs",
+                        labels: {
+                          zh: "刷新全部订阅并测活",
+                          "zh-TW": "重新整理全部訂閱並測活",
+                        },
                       },
-                    },
-                  ]
-                : []),
-            ]
+                    ]
+                  : []),
+              ]
           : undefined;
         if (clashUsage) {
           return {
@@ -1994,6 +2342,29 @@ async function server(_input, options = {}) {
             messages: {
               zh: `已刷新 ${res.refreshedSubs}/${res.totalSubs} 个 Clash 订阅：${summary}`,
               "zh-TW": `已重新整理 ${res.refreshedSubs}/${res.totalSubs} 個 Clash 訂閱：${summary}`,
+            },
+          };
+        }
+        if (id === "remove-clash") {
+          const subId =
+            typeof auth?.metadata?.clashSubId === "string" ? auth.metadata.clashSubId.trim() : "";
+          if (!subId) throw new Error("当前账号不属于任何 Clash 订阅分组。");
+          const currentSlot =
+            typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+          const del = await deleteClashSubscription({
+            magpieDir,
+            subscriptionId: subId,
+            client: _input?.client,
+            isMagpieHost,
+            currentSlot,
+            pluginProviderId: PROVIDER,
+          });
+          if (!del.ok) throw new Error(del.error);
+          return {
+            message: `Deleted Clash subscription [${del.subscriptionName}] and ${del.removedSlots} slot account(s).`,
+            messages: {
+              zh: `已删除 Clash 订阅「${del.subscriptionName}」及其全部 ${del.removedSlots} 个槽位账号，并清理对应代理绑定。`,
+              "zh-TW": `已刪除 Clash 訂閱「${del.subscriptionName}」及其全部 ${del.removedSlots} 個槽位帳號，並清理對應代理綁定。`,
             },
           };
         }
