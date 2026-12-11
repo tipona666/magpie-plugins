@@ -32,6 +32,14 @@ const DEFAULT_ROTATE_EVERY_MIN = 60;
 const DEFAULT_REFRESH_EVERY_MIN = 360;
 const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_PROBE_CONCURRENCY = 8;
+// A single status answer is not proof a node died: connection-level blips are
+// common on shared links. One more attempt absorbs them without doubling the
+// cost of a node that simply times out.
+const DEFAULT_PROBE_ATTEMPTS = 2;
+const DEFAULT_PROBE_RETRY_DELAY_MS = 600;
+// Retry backoff for a slot paused after its probe failed: fast at first, then
+// slow enough that a dead node costs nothing until it is worth checking again.
+const PAUSE_BACKOFF_MIN = [1, 2, 5, 10, 20, 30, 60];
 
 const INFO_NODE_RE =
   /(剩余流量|套餐到期|过期时间|到期时间|距离下次重置|流量重置|官网|防失联|最新网址|更新订阅|traffic|expire|reset\s*day)/i;
@@ -1087,6 +1095,42 @@ export async function probeProxyNode(
   }
 }
 
+// Which failures are worth a second look: quick connection-level errors and
+// 5xx answers are blips; a timeout is a dead node, and a 4xx (429 included) is
+// Zen answering, not the link failing.
+function shouldRetryProbe(res, elapsedMs) {
+  if (res?.ok) return false;
+  const message = String(res?.error ?? "");
+  if (/^HTTP 5\d\d\b/.test(message)) return true;
+  if (/^HTTP \d{3}\b/.test(message)) return false;
+  if (/timeout|timed out|abort/i.test(message)) return false;
+  return elapsedMs < 2_500;
+}
+
+async function probeNodeWithRetry(
+  probeNode,
+  node,
+  targetUrl,
+  { timeoutMs, signal, attempts, retryDelayMs },
+) {
+  const total = Math.max(1, Math.min(5, Number(attempts) || DEFAULT_PROBE_ATTEMPTS));
+  let last = { ok: false, latencyMs: 0, error: "probe failed" };
+  let used = 0;
+  for (let attempt = 1; attempt <= total; attempt++) {
+    if (signal?.aborted) break;
+    used = attempt;
+    const startedAt = Date.now();
+    last = await probeNode(node.bindingProxyRef, targetUrl, { timeoutMs, signal });
+    if (last?.ok || attempt >= total) break;
+    if (!shouldRetryProbe(last, Date.now() - startedAt)) break;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, Number(retryDelayMs) || 0));
+      timer.unref?.();
+    });
+  }
+  return { ...last, attempts: used || 1 };
+}
+
 export async function probeProxyNodes(
   nodes,
   targetUrl,
@@ -1096,6 +1140,8 @@ export async function probeProxyNodes(
     signal,
     probeNode = probeProxyNode,
     exitIpProbe,
+    attempts = DEFAULT_PROBE_ATTEMPTS,
+    retryDelayMs = DEFAULT_PROBE_RETRY_DELAY_MS,
   } = {},
 ) {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
@@ -1109,7 +1155,12 @@ export async function probeProxyNodes(
       const idx = cursor++;
       const node = nodes[idx];
       const checkedAt = Date.now();
-      const res = await probeNode(node.bindingProxyRef, targetUrl, { timeoutMs, signal });
+      const res = await probeNodeWithRetry(probeNode, node, targetUrl, {
+        timeoutMs,
+        signal,
+        attempts,
+        retryDelayMs,
+      });
       // A node that answers is asked where it answers from: two nodes behind
       // one egress IP share one free allowance, so only one of them is worth
       // a slot. The lookup is best-effort; a node that cannot say keeps its
@@ -1130,6 +1181,7 @@ export async function probeProxyNodes(
         healthy: Boolean(res?.ok),
         latencyMs: Number.isFinite(res?.latencyMs) ? Math.max(1, Math.round(res.latencyMs)) : 0,
         lastError: res?.ok ? "" : String(res?.error ?? "probe failed"),
+        probeAttempts: Number(res?.attempts) || 1,
         exitIp,
         exitIpError,
         checkedAt,
@@ -1285,10 +1337,99 @@ function selectNodesForRound(healthyNodes, slotCount, cursor) {
   return picked;
 }
 
+export function isPausedSlot(slot) {
+  return slot?.status === "paused";
+}
+
+function pauseBackoffMs(attempts) {
+  const step = Math.max(1, Math.floor(Number(attempts) || 1));
+  const minutes = PAUSE_BACKOFF_MIN[Math.min(step - 1, PAUSE_BACKOFF_MIN.length - 1)];
+  return minutes * 60_000;
+}
+
+function pausedSlotMeta(slot, { attempts, node, now }) {
+  const nextAttempts = Math.max(1, Math.floor(Number(attempts) || 1));
+  return {
+    ...slot,
+    status: "paused",
+    attempts: nextAttempts,
+    pausedAt: slot.pausedAt ?? now,
+    lastProbeAt: now,
+    nextRetryAt: now + pauseBackoffMs(nextAttempts),
+    lastError: node?.lastError || slot.lastError || "probe failed",
+    exitIp: node?.exitIp || slot.exitIp || "",
+  };
+}
+
+// Split probed nodes into: slots that can keep serving, slots that must be
+// paused, and a pool for the remaining active slots. A paused slot comes back
+// at its old index/name, pinned to its own node, only when that node probes
+// healthy again.
+export function planSlotsAfterProbe({ sub, probed, healthyNodes, desiredSlots, nextCursor, now }) {
+  const byName = new Map(probed.map((node) => [node.name, node]));
+  const byProxyId = new Map(probed.map((node) => [node.proxyId, node]));
+  const paused = [];
+  const assignments = [];
+  const recoveredNames = new Set();
+  const recoveredIps = new Set();
+  const activeIps = new Set();
+  for (const slot of Array.isArray(sub.slots) ? sub.slots : []) {
+    if (isPausedSlot(slot)) continue;
+    const node = byName.get(slot.nodeName) ?? byProxyId.get(slot.proxyId);
+    const ip = node?.exitIp || slot.exitIp;
+    if (ip) activeIps.add(ip);
+  }
+
+  for (const slot of Array.isArray(sub.slots) ? sub.slots : []) {
+    const node = byName.get(slot.nodeName) ?? byProxyId.get(slot.proxyId);
+    const healthy = Boolean(node?.healthy);
+    if (isPausedSlot(slot)) {
+      // The node vanished from the subscription: its pause has nothing left to
+      // retry, so the slot is dropped instead of lingering forever.
+      if (!node) continue;
+      // One egress IP, one allowance: a recovered node must not collide with a
+      // node that kept serving while it was paused.
+      const ipCollision = Boolean(node?.exitIp && activeIps.has(node.exitIp));
+      if (healthy && !ipCollision) {
+        assignments.push({ slotIndex: slot.index, node });
+        recoveredNames.add(node.name);
+        if (node.exitIp) recoveredIps.add(node.exitIp);
+      } else {
+        paused.push(pausedSlotMeta(slot, { attempts: (slot.attempts || 0) + 1, node, now }));
+      }
+    } else if (!healthy) {
+      // Slot 1 is the provider's own auth. It is never removed, so a dead node
+      // there is rebound to a healthy node instead of pausing the whole plugin.
+      if (Number(slot.index) === 1) continue;
+      paused.push(pausedSlotMeta(slot, { attempts: 1, node, now }));
+    }
+  }
+
+  const pool = dedupeNodesByExitIp(
+    healthyNodes.filter(
+      (node) =>
+        !recoveredNames.has(node.name) && !(node.exitIp && recoveredIps.has(node.exitIp)),
+    ),
+  );
+  const pausedCount = paused.length;
+  const targetActive = Math.min(
+    Math.max(0, desiredSlots - pausedCount),
+    pool.length + assignments.length,
+  );
+  const picked = selectNodesForRound(
+    pool,
+    Math.max(0, targetActive - assignments.length),
+    nextCursor,
+  );
+  return { assignments, picked, paused };
+}
+
 async function applySlotsToMagpie({
   magpieDir,
   sub,
   pickedNodes,
+  assignments = [],
+  pausedSlots = [],
   client,
   isMagpieHost = false,
   currentSlot = "",
@@ -1304,19 +1445,30 @@ async function applySlotsToMagpie({
   const usedSlots = new Set(existing.map((item) => item.slotKey));
   const usedLowerNames = new Set(existing.map((item) => item.lowerName).filter(Boolean));
 
-  const targetCount = pickedNodes.length;
+  const slotMetas = (Array.isArray(sub.slots) ? sub.slots : [])
+    .map((slot) => ({ ...slot, index: Number(slot?.index) }))
+    .filter((slot) => Number.isInteger(slot.index) && slot.index > 0)
+    .sort((a, b) => a.index - b.index);
+  const pausedIndexes = new Set(pausedSlots.map((slot) => Number(slot.index)));
+  const explicit = new Map();
+  for (const item of assignments) {
+    const slotIndex = Number(item?.slotIndex);
+    if (Number.isInteger(slotIndex) && slotIndex > 0 && item?.node) {
+      explicit.set(slotIndex, item.node);
+    }
+  }
+  const activeMetas = slotMetas.filter((slot) => !pausedIndexes.has(slot.index));
+  const maxIndex = Math.max(0, ...slotMetas.map((slot) => slot.index), ...explicit.keys());
+  const totalForNaming = Math.max(maxIndex, pickedNodes.length + pausedSlots.length, 1);
+
   const plan = [];
   const nextSlotsMeta = [];
   const keptSlotKeys = new Set();
   const staleProxyNames = [];
+  const assignedIndexes = new Set();
 
-  for (let i = 0; i < targetCount; i++) {
-    const slotIndex = i + 1;
-    const node = pickedNodes[i];
-    const prevSlotMeta = Array.isArray(sub.slots)
-      ? sub.slots.find((s) => Number(s.index) === slotIndex)
-      : undefined;
-
+  function assignSlot(slotIndex, node, prevSlotMeta) {
+    assignedIndexes.add(slotIndex);
     // Match existing account for this fixed slot (by clashSubId + clashSlotIndex first, then stored slotKey/accountName)
     const match =
       subExisting.find((item) => Number(item.auth?.metadata?.clashSlotIndex) === slotIndex) ??
@@ -1325,7 +1477,7 @@ async function applySlotsToMagpie({
         ? existing.find((item) => item.lowerName === prevSlotMeta.accountName.toLowerCase())
         : undefined);
 
-    const desiredName = formatSlotAccountName(sub.name, slotIndex, targetCount);
+    const desiredName = formatSlotAccountName(sub.name, slotIndex, totalForNaming);
     let accountName;
     if (match && !renameSlots) {
       accountName = match.accountName || allocateAccountName(desiredName, usedLowerNames, sub.id);
@@ -1335,18 +1487,27 @@ async function applySlotsToMagpie({
       if (match.accountName && match.accountName.toLowerCase() !== accountName.toLowerCase()) {
         staleProxyNames.push(match.accountName);
       }
+    } else if (
+      prevSlotMeta?.accountName &&
+      !usedLowerNames.has(String(prevSlotMeta.accountName).toLowerCase())
+    ) {
+      // A paused slot comes back under the exact name it had before.
+      accountName = prevSlotMeta.accountName;
+      usedLowerNames.add(accountName.toLowerCase());
     } else {
       accountName = allocateAccountName(desiredName, usedLowerNames, sub.id);
     }
 
     const slotKey =
       match?.slotKey ||
+      prevSlotMeta?.slotKey ||
       allocateSlotKey(
         pluginProviderId,
         usedSlots,
         currentSlot,
         `${sub.id}${String(slotIndex).padStart(2, "0")}`,
       );
+    usedSlots.add(slotKey);
     keptSlotKeys.add(slotKey);
 
     const auth = buildAccountAuth({
@@ -1387,19 +1548,61 @@ async function applySlotsToMagpie({
       latencyMs: node.latencyMs ?? 0,
       exitIp: node.exitIp ?? "",
       assignedAt: now,
+      status: "active",
     });
   }
+
+  // Explicit assignments first: these are pinned nodes, e.g. a paused slot
+  // whose probe just succeeded and must return under its old index and name.
+  for (const [slotIndex, node] of [...explicit.entries()].sort((a, b) => a[0] - b[0])) {
+    if (pausedIndexes.has(slotIndex)) continue;
+    assignSlot(slotIndex, node, activeMetas.find((slot) => slot.index === slotIndex));
+  }
+
+  // Then active slots, in index order, take the next node from the round.
+  const queue = [...pickedNodes];
+  for (const meta of activeMetas) {
+    if (explicit.has(meta.index)) continue;
+    const node = queue.shift();
+    if (!node) {
+      // Keep the provider's own slot alive even when nothing healthy is left;
+      // removing it would delete the plugin's auth entirely.
+      if (Number(meta.index) === 1) {
+        if (meta.slotKey) keptSlotKeys.add(meta.slotKey);
+        nextSlotsMeta.push({ ...meta });
+      }
+      continue; // fewer nodes than slots: the tail slot is trimmed
+    }
+    assignSlot(meta.index, node, meta);
+  }
+
+  // Any node left over grows the subscription with new slots at the end.
+  let nextIndex = maxIndex + 1;
+  for (const node of queue) {
+    while (pausedIndexes.has(nextIndex) || assignedIndexes.has(nextIndex)) nextIndex++;
+    assignSlot(nextIndex, node, undefined);
+    nextIndex++;
+  }
+
+  // Paused slots keep their metadata (index, name, key, node) but no account.
+  for (const meta of pausedSlots) nextSlotsMeta.push({ ...meta });
+  nextSlotsMeta.sort((a, b) => a.index - b.index);
 
   // Prune excess slots when shrinking slotCount (remove from plugin-auth.json & providers.json)
   let removedSlots = 0;
   if (pruneExcess) {
     const excessItems = subExisting.filter((item) => !keptSlotKeys.has(item.slotKey));
-    const excessKeys = excessItems.map((item) => item.slotKey);
+    const pausedKeys = pausedSlots.map((slot) => slot.slotKey).filter(Boolean);
+    const excessKeys = [...new Set([...excessItems.map((item) => item.slotKey), ...pausedKeys])];
     for (const item of excessItems) {
       if (item.accountName) staleProxyNames.push(item.accountName);
     }
-    for (const oldSlot of sub.slots ?? []) {
-      if (Number(oldSlot?.index) > targetCount && oldSlot?.accountName) {
+    for (const paused of pausedSlots) {
+      if (paused.accountName) staleProxyNames.push(paused.accountName);
+    }
+    const keptIndexes = new Set(nextSlotsMeta.map((slot) => slot.index));
+    for (const oldSlot of slotMetas) {
+      if (!keptIndexes.has(oldSlot.index) && oldSlot.accountName) {
         staleProxyNames.push(oldSlot.accountName);
       }
     }
@@ -1689,15 +1892,20 @@ export async function updateClashSubscriptionSettings({
   const healthyNodes = dedupeNodesByExitIp(
     (sub.nodes ?? []).filter((n) => n?.healthy && n?.bindingProxyRef),
   );
-  if (healthyNodes.length === 0) {
+  const priorPaused = (Array.isArray(sub.slots) ? sub.slots : [])
+    .filter(isPausedSlot)
+    .sort((a, b) => Number(a.index) - Number(b.index));
+  const pausedSlots = priorPaused.slice(0, Math.min(priorPaused.length, nextSlotCount));
+  const activeSlots = Math.max(0, nextSlotCount - pausedSlots.length);
+  if (healthyNodes.length === 0 && activeSlots > 0) {
     return {
       ok: false,
       error: `订阅「${sub.name}」当前没有可用节点，请先刷新订阅并测活。`,
     };
   }
 
-  const activeSlotCount = Math.min(nextSlotCount, healthyNodes.length);
-  const cursor = Number.isInteger(sub.cursor) ? sub.cursor % healthyNodes.length : 0;
+  const activeSlotCount = Math.min(activeSlots, healthyNodes.length);
+  const cursor = Number.isInteger(sub.cursor) ? sub.cursor % Math.max(1, healthyNodes.length) : 0;
   const picked = selectNodesForRound(healthyNodes, activeSlotCount, cursor);
 
   const updatedDraft = {
@@ -1714,6 +1922,7 @@ export async function updateClashSubscriptionSettings({
     magpieDir,
     sub: updatedDraft,
     pickedNodes: picked,
+    pausedSlots,
     client,
     isMagpieHost,
     currentSlot,
@@ -1735,7 +1944,8 @@ export async function updateClashSubscriptionSettings({
     subscription: updatedDraft,
     primary: applied.primary,
     healthyCount: healthyNodes.length,
-    activeSlots: applied.slots.length,
+    activeSlots: applied.slots.filter((slot) => !isPausedSlot(slot)).length,
+    pausedSlots: applied.slots.filter(isPausedSlot).length,
     added: applied.plan.filter((p) => p.status === "added").length,
     updated: applied.plan.filter((p) => p.status === "updated").length,
     removed: applied.removed,
@@ -1823,7 +2033,20 @@ export async function rotateClashSubscriptions({
       continue;
     }
     const desiredSlots = Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT);
-    const activeCount = Math.min(desiredSlots, healthyNodes.length);
+    const pausedSlots = (Array.isArray(sub.slots) ? sub.slots : []).filter(isPausedSlot);
+    const activeSlots = Math.max(0, desiredSlots - pausedSlots.length);
+    const activeCount = Math.min(activeSlots, healthyNodes.length);
+    if (activeCount === 0) {
+      details.push({
+        id: sub.id,
+        name: sub.name,
+        rotated: 0,
+        healthyCount: healthyNodes.length,
+        paused: pausedSlots.length,
+        note: pausedSlots.length > 0 ? "所有槽位已暂停，等待重试" : "无可用节点",
+      });
+      continue;
+    }
     const currentCursor = Number.isInteger(sub.cursor) ? sub.cursor : 0;
     const step = healthyNodes.length > activeCount ? activeCount : 1;
     const nextCursor = healthyNodes.length > 1 ? (currentCursor + step) % healthyNodes.length : 0;
@@ -1832,6 +2055,7 @@ export async function rotateClashSubscriptions({
       magpieDir,
       sub,
       pickedNodes: picked,
+      pausedSlots,
       client,
       isMagpieHost,
       currentSlot,
@@ -1847,15 +2071,17 @@ export async function rotateClashSubscriptions({
       lastRotatedAt: now,
     };
     updatesById.set(sub.id, updatedSub);
-    rotatedSlots += applied.slots.length;
+    const activeAfter = applied.slots.filter((slot) => !isPausedSlot(slot));
+    rotatedSlots += activeAfter.length;
     details.push({
       id: sub.id,
       name: sub.name,
-      rotated: applied.slots.length,
+      rotated: activeAfter.length,
+      paused: applied.slots.length - activeAfter.length,
       removed: applied.removed,
       healthyCount: healthyNodes.length,
       cursor: nextCursor,
-      sampleNodes: applied.slots.slice(0, 3).map((s) => s.nodeName),
+      sampleNodes: activeAfter.slice(0, 3).map((s) => s.nodeName),
     });
   }
 
@@ -1937,9 +2163,17 @@ export async function refreshClashSubscriptions({
       }
 
       const desiredSlots = Math.max(1, Number(sub.slotCount) || DEFAULT_SLOT_COUNT);
-      const activeCount = Math.min(desiredSlots, distinctNodes.length);
-      const nextCursor = Number.isInteger(sub.cursor) ? sub.cursor % distinctNodes.length : 0;
-      const picked = selectNodesForRound(distinctNodes, activeCount, nextCursor);
+      const nextCursor = Number.isInteger(sub.cursor)
+        ? sub.cursor % Math.max(1, distinctNodes.length)
+        : 0;
+      const slotPlan = planSlotsAfterProbe({
+        sub,
+        probed,
+        healthyNodes,
+        desiredSlots,
+        nextCursor,
+        now,
+      });
 
       const draftSub = {
         ...sub,
@@ -1956,7 +2190,9 @@ export async function refreshClashSubscriptions({
       const applied = await applySlotsToMagpie({
         magpieDir,
         sub: draftSub,
-        pickedNodes: picked,
+        pickedNodes: slotPlan.picked,
+        assignments: slotPlan.assignments,
+        pausedSlots: slotPlan.paused,
         client,
         isMagpieHost,
         currentSlot,
@@ -1973,7 +2209,8 @@ export async function refreshClashSubscriptions({
         healthyCount: healthyNodes.length,
         distinctCount: distinctNodes.length,
         probedCount: probed.length,
-        activeSlots: applied.slots.length,
+        activeSlots: applied.slots.filter((slot) => !isPausedSlot(slot)).length,
+        pausedSlots: applied.slots.filter(isPausedSlot).length,
         removed: applied.removed,
         expire: draftSub.userinfo?.expire ?? 0,
       });
@@ -2003,6 +2240,179 @@ export async function refreshClashSubscriptions({
   };
 }
 
+async function resumePausedSlot({
+  magpieDir,
+  sub,
+  slot,
+  node,
+  client,
+  isMagpieHost,
+  currentSlot,
+  pluginProviderId,
+  now,
+}) {
+  const auth = buildAccountAuth({
+    accountName: slot.accountName,
+    proxyId: node.proxyId,
+    proxyRef: node.storedProxyRef,
+    proxyName: node.name,
+    source: "clash-subscription",
+    extraMetadata: {
+      clashSubId: sub.id,
+      clashSubName: sub.name,
+      clashSlotIndex: slot.index,
+      clashNodeName: node.name,
+      clashLatencyMs: node.latencyMs ?? 0,
+      clashExitIp: node.exitIp ?? "",
+      clashRotatedAt: now,
+      clashExpire: sub.userinfo?.expire ?? 0,
+    },
+  });
+  bindAccountProxies(
+    magpieDir,
+    [{ accountName: slot.accountName, proxyRef: node.bindingProxyRef }],
+    pluginProviderId,
+  );
+  await persistExtraAccounts({
+    magpieDir,
+    client,
+    isMagpieHost,
+    pluginProviderId,
+    currentSlot,
+    entries: [{ slotKey: slot.slotKey, auth }],
+  });
+  return {
+    ...slot,
+    status: "active",
+    attempts: 0,
+    nextRetryAt: 0,
+    lastError: "",
+    lastProbeAt: now,
+    assignedAt: now,
+    nodeName: node.name,
+    proxyId: node.proxyId,
+    storedProxyRef: node.storedProxyRef,
+    latencyMs: node.latencyMs ?? slot.latencyMs ?? 0,
+    exitIp: node.exitIp || slot.exitIp || "",
+  };
+}
+
+// Retry paused slots on their own backoff schedule. A pause is not deletion:
+// the slot keeps its index, name, key and node, so a success restores the same
+// account instead of reshuffling every other slot.
+export async function retryPausedClashSlots({
+  magpieDir,
+  subscriptionId = "",
+  baseURL = "https://opencode.ai/inference/v1",
+  client,
+  isMagpieHost = false,
+  currentSlot = "",
+  pluginProviderId = "opencode-zen-free",
+  signal,
+  probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  probeNode = probeProxyNode,
+  dueOnly = true,
+  now = Date.now(),
+}) {
+  if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。", resumed: 0, retried: 0 };
+  const allSubs = readClashSubscriptions(magpieDir);
+  const targets = subscriptionId ? allSubs.filter((s) => s.id === subscriptionId) : allSubs;
+  const probeTarget = `${String(baseURL).replace(/\/+$/, "")}/models`;
+  const updates = new Map();
+  const details = [];
+  let resumed = 0;
+  let retried = 0;
+
+  for (const sub of targets) {
+    const slots = Array.isArray(sub.slots) ? sub.slots : [];
+    if (!slots.some(isPausedSlot)) continue;
+    const nextSlots = [];
+    let changed = false;
+    let subResumed = 0;
+    let subRetried = 0;
+
+    for (const slot of slots) {
+      if (!isPausedSlot(slot)) {
+        nextSlots.push(slot);
+        continue;
+      }
+      if (dueOnly && Number(slot.nextRetryAt) > now) {
+        nextSlots.push(slot);
+        continue;
+      }
+      const node =
+        (sub.nodes ?? []).find((n) => n?.name === slot.nodeName) ??
+        (sub.nodes ?? []).find((n) => n?.proxyId === slot.proxyId);
+      if (!node?.bindingProxyRef) {
+        nextSlots.push(pausedSlotMeta(slot, { attempts: (slot.attempts || 0) + 1, node, now }));
+        changed = true;
+        subRetried++;
+        continue;
+      }
+
+      let probed;
+      try {
+        [probed] = await probeProxyNodes([node], probeTarget, {
+          timeoutMs: probeTimeoutMs,
+          concurrency: 1,
+          signal,
+          probeNode,
+        });
+      } catch (error) {
+        probed = { ...node, healthy: false, lastError: error?.message || "probe failed" };
+      }
+
+      if (probed?.healthy) {
+        try {
+          nextSlots.push(
+            await resumePausedSlot({
+              magpieDir,
+              sub,
+              slot,
+              node: probed,
+              client,
+              isMagpieHost,
+              currentSlot,
+              pluginProviderId,
+              now,
+            }),
+          );
+          changed = true;
+          subResumed++;
+          continue;
+        } catch (error) {
+          probed = { ...probed, healthy: false, lastError: error?.message || "恢复账号失败" };
+        }
+      }
+
+      nextSlots.push(pausedSlotMeta(slot, { attempts: (slot.attempts || 0) + 1, node: probed, now }));
+      changed = true;
+      subRetried++;
+    }
+
+    if (changed) {
+      updates.set(sub.id, { ...sub, slots: nextSlots });
+      resumed += subResumed;
+      retried += subRetried;
+      details.push({
+        id: sub.id,
+        name: sub.name,
+        resumed: subResumed,
+        retried: subRetried,
+      });
+    }
+  }
+
+  if (updates.size > 0) {
+    await updateClashSubscriptionsFile(magpieDir, (subs) => ({
+      subscriptions: subs.map((s) => updates.get(s.id) ?? s),
+      value: null,
+    }));
+  }
+
+  return { ok: true, resumed, retried, details };
+}
+
 export async function maintainDueClashSubscriptions({
   magpieDir,
   baseURL = "https://opencode.ai/inference/v1",
@@ -2015,7 +2425,25 @@ export async function maintainDueClashSubscriptions({
   probeNode = probeProxyNode,
   exitIpProbe,
 }) {
-  if (!magpieDir) return { refreshed: 0, rotated: 0 };
+  if (!magpieDir) return { refreshed: 0, rotated: 0, resumed: 0, retried: 0 };
+  // Paused slots get their own retry schedule, independent of refresh/rotate:
+  // a node that recovers between refreshes comes back without waiting hours.
+  let retry = { resumed: 0, retried: 0 };
+  try {
+    retry = await retryPausedClashSlots({
+      magpieDir,
+      baseURL,
+      client,
+      isMagpieHost,
+      pluginProviderId,
+      probeTimeoutMs,
+      probeNode,
+      dueOnly: true,
+      now,
+    });
+  } catch {
+    retry = { resumed: 0, retried: 0 };
+  }
   const subs = readClashSubscriptions(magpieDir);
   let refreshed = 0;
   let rotated = 0;
@@ -2054,7 +2482,7 @@ export async function maintainDueClashSubscriptions({
     }
   }
 
-  return { refreshed, rotated };
+  return { refreshed, rotated, resumed: retry.resumed || 0, retried: retry.retried || 0 };
 }
 
 // ---- Magpie Usage / Expiry / Traffic Formatting ----
@@ -2066,7 +2494,8 @@ function bytesToGB(bytes) {
 export function summarizeClashSubscription(sub, now = Date.now()) {
   const healthyCount = (sub?.nodes ?? []).filter((n) => n?.healthy).length;
   const totalCount = (sub?.nodes ?? []).length;
-  const activeSlots = Array.isArray(sub?.slots) ? sub.slots.length : 0;
+  const pausedCount = (sub?.slots ?? []).filter(isPausedSlot).length;
+  const activeSlots = Array.isArray(sub?.slots) ? sub.slots.length - pausedCount : 0;
   const targetSlots = Number(sub?.slotCount) || activeSlots || DEFAULT_SLOT_COUNT;
   const rotateMin = Number(sub?.rotateEveryMin) || 0;
   const expire = Number(sub?.userinfo?.expire) || 0;
@@ -2098,6 +2527,7 @@ export function summarizeClashSubscription(sub, now = Date.now()) {
 
   const zhHint = [
     `槽位 ${activeSlots}/${targetSlots}`,
+    pausedCount > 0 ? `暂停 ${pausedCount}` : "",
     `可用节点 ${healthyCount}/${totalCount}`,
     rotateMin > 0 ? `每 ${rotateMin}m 轮转` : "手动轮转",
     sub?.filter ? `过滤: ${sub.filter}` : "",
@@ -2108,6 +2538,7 @@ export function summarizeClashSubscription(sub, now = Date.now()) {
 
   const enHint = [
     `slots ${activeSlots}/${targetSlots}`,
+    pausedCount > 0 ? `paused ${pausedCount}` : "",
     `healthy ${healthyCount}/${totalCount}`,
     rotateMin > 0 ? `rotate ${rotateMin}m` : "manual",
     sub?.filter ? `filter: ${sub.filter}` : "",
@@ -2116,7 +2547,7 @@ export function summarizeClashSubscription(sub, now = Date.now()) {
     .filter(Boolean)
     .join(" · ");
 
-  return { enLabel, zhLabel, enHint, zhHint, expired, activeSlots, targetSlots, healthyCount, totalCount };
+  return { enLabel, zhLabel, enHint, zhHint, expired, activeSlots, pausedCount, targetSlots, healthyCount, totalCount };
 }
 
 export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()) {
@@ -2155,12 +2586,14 @@ export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()
   const expireIso = expireMs > 0 ? new Date(expireMs).toISOString() : "";
   const expireDateText = expireIso ? expireIso.slice(0, 10) : "";
 
+  const pausedCount = (sub.slots ?? []).filter(isPausedSlot).length;
   const planParts = [
     "OpenCode Zen Free",
     sub.name,
     nodeName ? (latencyMs > 0 ? `${nodeName} (${latencyMs}ms)` : nodeName) : "",
     exitIp ? `出口 ${exitIp}` : "",
     totalCount > 0 ? `可用 ${healthyCount}/${totalCount}` : "",
+    pausedCount > 0 ? `暂停 ${pausedCount}（重试中）` : "",
     expired ? `订阅已到期 (${expireDateText})` : expireDateText ? `到期 ${expireDateText}` : "",
   ].filter(Boolean);
 

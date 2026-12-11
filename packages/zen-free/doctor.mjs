@@ -6,7 +6,11 @@
 // Offline by design: it reads what the last probe wrote and never opens a
 // socket, so it is safe to call from a card action or a cron'd script.
 
-import { readClashSubscriptions, summarizeClashSubscription } from "./clash-subscriptions.mjs";
+import {
+  isPausedSlot,
+  readClashSubscriptions,
+  summarizeClashSubscription,
+} from "./clash-subscriptions.mjs";
 import { freePoolStatus } from "./free-proxies.mjs";
 import { cooldownText, cooldownTextZh, readHealth, summarizeHealth } from "./proxy-health.mjs";
 
@@ -60,6 +64,12 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
     const coolingSlots = health.accounts.filter(
       (item) => item.cooling && item.subId === sub.id,
     ).length;
+    const pausedSlots = (sub.slots ?? []).filter(isPausedSlot);
+    const nextRetryAt = pausedSlots.reduce((soonest, slot) => {
+      const at = Number(slot.nextRetryAt) || 0;
+      if (!at) return soonest;
+      return soonest === 0 || at < soonest ? at : soonest;
+    }, 0);
 
     const refreshMin = Number(sub.refreshEveryMin) || 0;
     const rotateMin = Number(sub.rotateEveryMin) || 0;
@@ -72,6 +82,8 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
       id: sub.id,
       name: sub.name,
       slots: summary.activeSlots,
+      pausedSlots: pausedSlots.length,
+      nextRetryAt,
       targetSlots: summary.targetSlots,
       healthy: healthy.length,
       total: summary.totalCount,
@@ -110,6 +122,15 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
     }
     if (staleRefresh) findings.push({ level: "warn", code: "stale-refresh", sub: sub.name, at: Number(sub.lastRefreshedAt) || 0 });
     if (coolingSlots > 0) findings.push({ level: "warn", code: "cooling-slots", sub: sub.name, count: coolingSlots });
+    if (pausedSlots.length > 0) {
+      findings.push({
+        level: "warn",
+        code: "slots-paused",
+        sub: sub.name,
+        count: pausedSlots.length,
+        at: nextRetryAt,
+      });
+    }
   }
 
   // Accounts the plugin knows about but no imported subscription claims: direct
@@ -170,6 +191,7 @@ export function buildDoctorReport(magpieDir, { now = Date.now() } = {}) {
     totals: {
       subscriptions: subscriptions.length,
       slots: subscriptions.reduce((sum, sub) => sum + sub.slots, 0),
+      pausedSlots: subscriptions.reduce((sum, sub) => sum + sub.pausedSlots, 0),
       healthyNodes: subscriptions.reduce((sum, sub) => sum + sub.healthy, 0),
       distinctAddresses: subscriptions.reduce((sum, sub) => sum + sub.distinctAddresses, 0),
       freePoolSlots: freePool.exists ? freePool.slots : 0,
@@ -220,6 +242,12 @@ const FINDING_LABELS = {
     en: (f) => `${f.count} account(s) cooling until their daily allowance resets`,
     zh: (f) => `${f.count} 个账号的 429 冷却尚未结束`,
   },
+  "slots-paused": {
+    en: (f) =>
+      `[${f.sub}] ${f.count} slot(s) paused after a failed probe — next retry ${formatWhen(f.at) || "soon"}`,
+    zh: (f) =>
+      `「${f.sub}」有 ${f.count} 个槽位因探活失败已暂停 —— 下次重试 ${formatWhen(f.at) || "即将"}`,
+  },
   "free-pool-empty": {
     en: () => "free-proxy pool has no slot left — refill it",
     zh: () => "免费代理池已无可用槽位，请重建",
@@ -259,6 +287,7 @@ export function formatDoctorReport(report, lang = "en") {
         `OpenCode Zen Free 体检`,
         `订阅 ${report.totals.subscriptions} 个`,
         `订阅槽位 ${report.totals.slots} 个`,
+        ...(report.totals.pausedSlots > 0 ? [`暂停 ${report.totals.pausedSlots} 个`] : []),
         ...(report.freePool?.exists ? [`免费池槽位 ${report.totals.freePoolSlots} 个`] : []),
         `订阅可用节点 ${report.totals.healthyNodes} 个`,
         `订阅独立出口 ${report.totals.distinctAddresses} 个`,
@@ -268,6 +297,7 @@ export function formatDoctorReport(report, lang = "en") {
         `OpenCode Zen Free doctor`,
         `${report.totals.subscriptions} subscription(s)`,
         `${report.totals.slots} subscription slot(s)`,
+        ...(report.totals.pausedSlots > 0 ? [`${report.totals.pausedSlots} paused`] : []),
         ...(report.freePool?.exists ? [`${report.totals.freePoolSlots} free-pool slot(s)`] : []),
         `${report.totals.healthyNodes} subscription healthy node(s)`,
         `${report.totals.distinctAddresses} subscription distinct egress`,
@@ -280,6 +310,7 @@ export function formatDoctorReport(report, lang = "en") {
       const parts = [
         `[${sub.name}]`,
         `槽位 ${sub.slots}/${sub.targetSlots}`,
+        sub.pausedSlots > 0 ? `暂停 ${sub.pausedSlots}` : "",
         `可用 ${sub.healthy}/${sub.total}`,
         `独立出口 ${sub.distinctAddresses}`,
         sub.expire ? (sub.expired ? `已到期 ${formatWhen(sub.expire * 1000).slice(0, 10)}` : `到期 ${formatWhen(sub.expire * 1000).slice(0, 10)}`) : "",
@@ -294,6 +325,7 @@ export function formatDoctorReport(report, lang = "en") {
       const parts = [
         `[${sub.name}]`,
         `slots ${sub.slots}/${sub.targetSlots}`,
+        sub.pausedSlots > 0 ? `paused ${sub.pausedSlots}` : "",
         `healthy ${sub.healthy}/${sub.total}`,
         `distinct egress ${sub.distinctAddresses}`,
         sub.expire ? (sub.expired ? `expired ${hourHand(sub.expire * 1000).slice(0, 10)}` : `expires ${hourHand(sub.expire * 1000).slice(0, 10)}`) : "",
