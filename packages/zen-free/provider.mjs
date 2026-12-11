@@ -49,6 +49,7 @@ import {
   summarizeClashSubscription,
   updateClashSubscriptionSettings,
 } from "./clash-subscriptions.mjs";
+import { readAccountTokenUsage, tokenUsageWindows } from "./usage-stats.mjs";
 import {
   accountHealth,
   cooldownText,
@@ -2242,6 +2243,11 @@ async function server(_input, options = {}) {
       },
       async usage(getAuth) {
         const auth = typeof getAuth === "function" ? await getAuth() : undefined;
+        const accountName = String(
+          auth?.metadata?.name || auth?.metadata?.email || auth?.accountId || "",
+        ).trim();
+        const tokenStats = readAccountTokenUsage(magpieDir, accountName, { provider: PROVIDER });
+        const tokenWindows = tokenUsageWindows(tokenStats);
         const ownSubId =
           typeof auth?.metadata?.clashSubId === "string" ? auth.metadata.clashSubId.trim() : "";
         if (ownSubId) void triggerClashMaintenance();
@@ -2340,8 +2346,8 @@ async function server(_input, options = {}) {
           : undefined;
         if (clashUsage) {
           return {
-            windows: [],
             ...clashUsage,
+            windows: [...(clashUsage.windows ?? []), ...tokenWindows],
             plan: cooldown ? `${clashUsage.plan} · ${cooldown}` : clashUsage.plan,
             ...(actions ? { actions } : {}),
           };
@@ -2351,7 +2357,7 @@ async function server(_input, options = {}) {
         const basePlan = proxyLabel || "OpenCode Zen Free";
         return {
           plan: cooldown ? `${basePlan} · ${cooldown}` : basePlan,
-          windows: [],
+          windows: tokenWindows,
           ...(actions ? { actions } : {}),
         };
       },
