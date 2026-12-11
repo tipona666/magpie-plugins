@@ -40,6 +40,10 @@ const DEFAULT_PROBE_RETRY_DELAY_MS = 600;
 // Retry backoff for a slot paused after its probe failed: fast at first, then
 // slow enough that a dead node costs nothing until it is worth checking again.
 const PAUSE_BACKOFF_MIN = [1, 2, 5, 10, 20, 30, 60];
+// A request-level failure counts toward a pause only when it repeats inside
+// this window, and only after a confirmation probe says the node itself died.
+const REQUEST_FAILURE_WINDOW_MS = 120_000;
+const REQUEST_FAILURE_THRESHOLD = 2;
 
 const INFO_NODE_RE =
   /(剩余流量|套餐到期|过期时间|到期时间|距离下次重置|流量重置|官网|防失联|最新网址|更新订阅|traffic|expire|reset\s*day)/i;
@@ -1347,7 +1351,140 @@ function pauseBackoffMs(attempts) {
   return minutes * 60_000;
 }
 
-function pausedSlotMeta(slot, { attempts, node, now }) {
+const requestFailures = new Map();
+const requestPauseInFlight = new Set();
+
+function requestFailureKey(subId, slotIndex) {
+  return `${subId}:${Number(slotIndex) || 0}`;
+}
+
+export function clearClashRequestFailure(subId, slotIndex) {
+  if (!subId) return;
+  requestFailures.delete(requestFailureKey(subId, slotIndex));
+}
+
+async function pauseClashSlot({
+  magpieDir,
+  subId,
+  slotIndex,
+  reason,
+  client,
+  isMagpieHost,
+  currentSlot,
+  pluginProviderId,
+  now,
+}) {
+  let paused = null;
+  await updateClashSubscriptionsFile(magpieDir, (subs) => ({
+    subscriptions: subs.map((sub) => {
+      if (sub.id !== subId) return sub;
+      return {
+        ...sub,
+        slots: (sub.slots ?? []).map((slot) => {
+          if (Number(slot.index) !== slotIndex || isPausedSlot(slot)) return slot;
+          paused = pausedSlotMeta(slot, { attempts: 1, node: null, now, reason });
+          return paused;
+        }),
+      };
+    }),
+    value: paused,
+  }));
+  if (!paused?.slotKey) return false;
+  if (paused.accountName) {
+    unbindAccountProxies(magpieDir, [paused.accountName], pluginProviderId);
+  }
+  await removeAccountsFromMagpie({
+    magpieDir,
+    client,
+    isMagpieHost,
+    pluginProviderId,
+    currentSlot,
+    slotKeys: [paused.slotKey],
+  });
+  return true;
+}
+
+// The probe cannot see a node that dies between refreshes. Two network-level
+// request failures inside two minutes trigger one confirmation probe; if the
+// node fails while another node of the same subscription answers, the slot is
+// paused immediately instead of waiting for the next refresh interval.
+// A global outage (control probe also fails) never pauses anyone.
+export async function noteClashRequestFailure({
+  magpieDir,
+  subId,
+  slotIndex,
+  reason = "",
+  baseURL = "https://opencode.ai/inference/v1",
+  probeNode = probeProxyNode,
+  timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  client,
+  isMagpieHost = false,
+  currentSlot = "",
+  pluginProviderId = "opencode-zen-free",
+  now = Date.now(),
+}) {
+  const index = Number(slotIndex) || 0;
+  // Slot 1 is the provider's own auth and is never removed.
+  if (!magpieDir || !subId || index <= 1) return { paused: false };
+  const key = requestFailureKey(subId, index);
+  if (requestPauseInFlight.has(key)) return { paused: false };
+  const previous = requestFailures.get(key);
+  const count =
+    previous && now - previous.lastAt <= REQUEST_FAILURE_WINDOW_MS ? previous.count + 1 : 1;
+  requestFailures.set(key, { count, lastAt: now });
+  if (count < REQUEST_FAILURE_THRESHOLD) return { paused: false, count };
+  requestFailures.delete(key);
+
+  const sub = readClashSubscriptions(magpieDir).find((item) => item.id === subId);
+  const slot = (sub?.slots ?? []).find((item) => Number(item.index) === index);
+  if (!slot?.slotKey || isPausedSlot(slot)) return { paused: false };
+  const node =
+    (sub.nodes ?? []).find((item) => item?.name === slot.nodeName) ??
+    (sub.nodes ?? []).find((item) => item?.proxyId === slot.proxyId);
+  if (!node?.bindingProxyRef) return { paused: false };
+
+  requestPauseInFlight.add(key);
+  try {
+    const target = `${String(baseURL).replace(/\/+$/, "")}/models`;
+    const [probed] = await probeProxyNodes([node], target, {
+      timeoutMs,
+      concurrency: 1,
+      probeNode,
+    });
+    if (probed?.healthy) return { paused: false, confirmed: true };
+
+    // Control: a different node of the same subscription. If it also fails,
+    // Zen or the local network is down, not this proxy.
+    const control = (sub.nodes ?? []).find(
+      (item) => item?.healthy && item?.bindingProxyRef && item.name !== node.name,
+    );
+    if (!control) return { paused: false, control: "missing" };
+    const [controlRes] = await probeProxyNodes([control], target, {
+      timeoutMs,
+      concurrency: 1,
+      probeNode,
+      attempts: 1,
+    });
+    if (!controlRes?.healthy) return { paused: false, control: "failed" };
+
+    const paused = await pauseClashSlot({
+      magpieDir,
+      subId,
+      slotIndex: index,
+      reason: `request failed: ${reason || probed?.lastError || "connection error"}`,
+      client,
+      isMagpieHost,
+      currentSlot,
+      pluginProviderId,
+      now,
+    });
+    return { paused };
+  } finally {
+    requestPauseInFlight.delete(key);
+  }
+}
+
+function pausedSlotMeta(slot, { attempts, node, now, reason = "" }) {
   const nextAttempts = Math.max(1, Math.floor(Number(attempts) || 1));
   return {
     ...slot,
@@ -1356,7 +1493,7 @@ function pausedSlotMeta(slot, { attempts, node, now }) {
     pausedAt: slot.pausedAt ?? now,
     lastProbeAt: now,
     nextRetryAt: now + pauseBackoffMs(nextAttempts),
-    lastError: node?.lastError || slot.lastError || "probe failed",
+    lastError: reason || node?.lastError || slot.lastError || "probe failed",
     exitIp: node?.exitIp || slot.exitIp || "",
   };
 }

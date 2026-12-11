@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  clearClashRequestFailure,
   isPausedSlot,
+  noteClashRequestFailure,
   planSlotsAfterProbe,
   probeProxyNodes,
   readClashSubscriptions,
@@ -240,6 +242,116 @@ test("refresh pauses a dead slot and removes its account while keeping its metad
 
   const keys = readZenFreeAccounts(dir).map((account) => account.slotKey);
   assert.deepEqual(keys, ["opencode-zen-free", "opencode-zen-free#03"]);
+});
+
+test("two request failures pause a node immediately, but only when a control node answers", async (t) => {
+  const dir = makeDir(t);
+  const sub = {
+    id: "s1",
+    name: "T",
+    url: "http://example.test/sub",
+    slotCount: 2,
+    slots: [slot(1, "A"), slot(2, "B")],
+    nodes: [node("A"), node("B")],
+  };
+  writeSubs(dir, sub);
+  writeFileSync(
+    join(dir, "plugin-auth.json"),
+    JSON.stringify(
+      {
+        "opencode-zen-free": {
+          type: "api",
+          key: "public",
+          accountId: "[T]",
+          metadata: { clashSubId: "s1", clashSlotIndex: 1 },
+        },
+        "opencode-zen-free#02": {
+          type: "api",
+          key: "public",
+          accountId: "[T] #02",
+          metadata: { clashSubId: "s1", clashSlotIndex: 2 },
+        },
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+
+  let nodeBHealthy = false;
+  const probeNode = async (ref) => {
+    if (!String(ref).endsWith(":B")) return { ok: true, latencyMs: 8 };
+    return nodeBHealthy
+      ? { ok: true, latencyMs: 8 }
+      : { ok: false, latencyMs: 3, error: "ECONNRESET" };
+  };
+
+  const first = await noteClashRequestFailure({
+    magpieDir: dir,
+    subId: "s1",
+    slotIndex: 2,
+    reason: "ECONNRESET",
+    probeNode,
+    now: 1_000,
+  });
+  assert.equal(first.paused, false);
+  // A success between failures restarts the count: one more failure is not
+  // enough to pause.
+  clearClashRequestFailure("s1", 2);
+  const afterClear = await noteClashRequestFailure({
+    magpieDir: dir,
+    subId: "s1",
+    slotIndex: 2,
+    reason: "ECONNRESET",
+    probeNode,
+    now: 1_500,
+  });
+  assert.equal(afterClear.paused, false);
+  assert.equal(afterClear.count, 1);
+
+  const confirmed = await noteClashRequestFailure({
+    magpieDir: dir,
+    subId: "s1",
+    slotIndex: 2,
+    reason: "ECONNRESET",
+    probeNode,
+    now: 2_000,
+  });
+  assert.equal(confirmed.paused, true);
+  let updated = readClashSubscriptions(dir)[0];
+  assert.equal(isPausedSlot(updated.slots[1]), true);
+  assert.match(updated.slots[1].lastError, /request failed: ECONNRESET/);
+  assert.deepEqual(
+    readZenFreeAccounts(dir).map((account) => account.slotKey),
+    ["opencode-zen-free"],
+  );
+
+  // Recover it, then show that a global outage (control node also down) does
+  // not pause the slot: this is Zen/network, not the proxy.
+  nodeBHealthy = true;
+  await retryPausedClashSlots({ magpieDir: dir, probeNode, now: 200_000 });
+  nodeBHealthy = false;
+  const controlDown = async () => ({ ok: false, latencyMs: 3, error: "fetch failed" });
+  await noteClashRequestFailure({
+    magpieDir: dir,
+    subId: "s1",
+    slotIndex: 2,
+    reason: "fetch failed",
+    probeNode: controlDown,
+    now: 300_000,
+  });
+  const afterOutage = await noteClashRequestFailure({
+    magpieDir: dir,
+    subId: "s1",
+    slotIndex: 2,
+    reason: "fetch failed",
+    probeNode: controlDown,
+    now: 301_000,
+  });
+  assert.equal(afterOutage.paused, false);
+  assert.equal(afterOutage.control, "failed");
+  updated = readClashSubscriptions(dir)[0];
+  assert.equal(isPausedSlot(updated.slots[1]), false);
 });
 
 test("rotation keeps a paused slot out of service and removes only its account", async (t) => {
