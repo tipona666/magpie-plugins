@@ -370,7 +370,7 @@ test("usage shows live proxy label from providers.json and card action sync-prox
   const auth1 = host.readAuth()["opencode-zen-free"];
 
   const u1 = await hooks.auth.usage(async () => auth1);
-  assert.equal(u1.plan, "OpenCode Zen Free · Tokyo-1");
+  assert.equal(u1.plan, "Tokyo-1");
   assert.deepEqual(u1.windows, []);
   assert.equal(u1.actions?.[0]?.id, "sync-proxies");
 
@@ -378,7 +378,7 @@ test("usage shows live proxy label from providers.json and card action sync-prox
   bindAccountProxies(dir, [{ accountName: "Tokyo-1", proxyRef: "@px2" }]);
   assert.equal(describeAccountProxy(dir, auth1), "Osaka-2");
   const u2 = await hooks.auth.usage(async () => auth1);
-  assert.equal(u2.plan, "OpenCode Zen Free · Osaka-2");
+  assert.equal(u2.plan, "Osaka-2");
 
   // Click card action sync-proxies -> creates missing proxy account (px1 since Tokyo-1 moved to px2!)
   host.setCurrentSlot("opencode-zen-free");
