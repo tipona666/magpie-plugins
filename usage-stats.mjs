@@ -197,7 +197,10 @@ export function readAccountTokenUsage(magpieDir, accountName, { now = Date.now()
 // leaves text rows out of the summary.
 export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
   if (!stats) return [];
-  if (!(stats.today?.total > 0)) {
+  const today = stats.today?.total ?? 0;
+  const days = Math.max(stats.days?.total ?? 0, today);
+  if (days <= 0) {
+    // No history at all: a text row keeps Magpie from inventing a 0 / 0 bar.
     return [
       {
         name: "Today",
@@ -209,11 +212,13 @@ export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
   }
   // One account, one usage figure: today's tokens for the whole account.
   // Naming it "Today" keeps the count from reading as a quota that resets;
-  // the reference is the account's last 30 days, today included.
+  // the reference is the account's last 30 days, today included. A zero today
+  // stays a counted row, so the all-accounts total remains visible after
+  // midnight instead of disappearing with every account's text row.
   return [{
     name: "Today",
-    amount: stats.today.total,
-    limit: Math.max(stats.days.total, stats.today.total),
+    amount: today,
+    limit: days,
     unit: "tokens",
     // This is a usage figure, not a vendor allowance: keep it out of routing
     // and account caps, while mergeQuotas still adds it for the summary.
