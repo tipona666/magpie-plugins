@@ -35,6 +35,14 @@ import {
   validateProxyAddress,
   withProxyScheme,
 } from "./magpie-proxies.mjs";
+import {
+  describeClashSubscriptionUsage,
+  importOrUpdateClashSubscription,
+  maintainDueClashSubscriptions,
+  readClashSubscriptions,
+  refreshClashSubscriptions,
+  rotateClashSubscriptions,
+} from "./clash-subscriptions.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
 
@@ -964,6 +972,85 @@ async function server(_input, options = {}) {
       placeholder: "~/proxies.txt or http://1.2.3.4:8080, socks5://...",
     },
   ];
+  const clashSubscriptionPromptStatic = [
+    {
+      type: "text",
+      key: "url",
+      message: "Clash subscription URL (http/https) or local .yaml file path",
+      placeholder: "https://example.com/sub?flag=clash",
+    },
+    {
+      type: "text",
+      key: "name",
+      message: "Subscription name (optional)",
+      placeholder: "Leave blank to use subscription title or domain",
+      required: false,
+    },
+    {
+      type: "text",
+      key: "slotCount",
+      message: "Fixed active account slots (default 10, max 50)",
+      placeholder: "10",
+      required: false,
+    },
+    {
+      type: "text",
+      key: "filter",
+      message: "Node filter keywords (optional, e.g. US|JP -HK)",
+      placeholder: "Leave blank for all HTTP/SOCKS5 nodes",
+      required: false,
+    },
+    {
+      type: "text",
+      key: "rotateEveryMin",
+      message: "Auto-rotation interval in minutes (default 60, 0 to disable)",
+      placeholder: "60",
+      required: false,
+    },
+  ];
+
+  const probeTimeoutMs =
+    Number.isFinite(options.probeTimeoutMs) && options.probeTimeoutMs > 0
+      ? options.probeTimeoutMs
+      : 5_000;
+  const probeConcurrency =
+    Number.isInteger(options.probeConcurrency) && options.probeConcurrency > 0
+      ? options.probeConcurrency
+      : 8;
+  const clashProbeNode = typeof options.probeNode === "function" ? options.probeNode : undefined;
+  const clashCheckIntervalMs =
+    Number.isFinite(options.clashCheckIntervalMs) && options.clashCheckIntervalMs >= 1_000
+      ? options.clashCheckIntervalMs
+      : 60_000;
+
+  let clashMaintenancePromise = null;
+  function triggerClashMaintenance() {
+    if (!magpieDir || clashMaintenancePromise) return clashMaintenancePromise;
+    clashMaintenancePromise = maintainDueClashSubscriptions({
+      magpieDir,
+      baseURL,
+      client: _input?.client,
+      isMagpieHost,
+      pluginProviderId: PROVIDER,
+      probeTimeoutMs,
+      probeConcurrency,
+      ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+    })
+      .catch(() => ({ refreshed: 0, rotated: 0 }))
+      .finally(() => {
+        clashMaintenancePromise = null;
+      });
+    return clashMaintenancePromise;
+  }
+
+  if (magpieDir && options.disableClashScheduler !== true) {
+    const clashTimer = setInterval(() => {
+      if (readClashSubscriptions(magpieDir).length > 0) {
+        void triggerClashMaintenance();
+      }
+    }, clashCheckIntervalMs);
+    clashTimer.unref?.();
+  }
 
   const listingTimeoutMs =
     Number.isFinite(options.listingTimeoutMs) && options.listingTimeoutMs > 0
@@ -1567,11 +1654,115 @@ async function server(_input, options = {}) {
             return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
           },
         },
+        {
+          type: "api",
+          keyless: true,
+          label: "Import Clash subscription (HTTP/SOCKS5 nodes, expiry & auto-rotation)",
+          labels: {
+            zh: "从 Clash 订阅链接导入（解析 HTTP/SOCKS5 节点 · 到期展示 · 定期轮转）",
+            "zh-TW": "從 Clash 訂閱連結匯入（解析 HTTP/SOCKS5 節點 · 到期展示 · 定期輪轉）",
+          },
+          placeholder: "public",
+          prompts: clashSubscriptionPromptStatic,
+          async ask(inputs = {}) {
+            if (!inputs?.url) {
+              return {
+                type: "text",
+                key: "url",
+                message: "Enter Clash subscription URL (https://...) or local .yaml file path",
+                messages: {
+                  zh: "输入 Clash 订阅链接（https://...）或本地 .yaml 订阅文件路径（仅解析其中的 HTTP/SOCKS5 节点）",
+                  "zh-TW":
+                    "輸入 Clash 訂閱連結（https://...）或本機 .yaml 訂閱檔案路徑（僅解析其中的 HTTP/SOCKS5 節點）",
+                },
+                placeholder: "https://example.com/api/v1/client/subscribe?token=...",
+              };
+            }
+            if (!("name" in inputs)) {
+              return {
+                type: "text",
+                key: "name",
+                message: "Subscription name (optional)",
+                messages: {
+                  zh: "订阅名称（留空自动读取订阅标题或域名，固定槽位将命名为「名称 #01」…）",
+                  "zh-TW": "訂閱名稱（留空自動讀取訂閱標題或網域，固定槽位將命名為「名稱 #01」…）",
+                },
+                placeholder: "留空自动命名",
+                required: false,
+              };
+            }
+            if (!("slotCount" in inputs)) {
+              return {
+                type: "text",
+                key: "slotCount",
+                message: "Fixed active account slots (default 10, max 50)",
+                messages: {
+                  zh: "固定活跃槽位账号数量（默认 10，上限 50；轮转时原地替换节点）",
+                  "zh-TW": "固定活躍槽位帳號數量（預設 10，上限 50；輪轉時原地替換節點）",
+                },
+                placeholder: "10",
+                required: false,
+              };
+            }
+            if (!("filter" in inputs)) {
+              return {
+                type: "text",
+                key: "filter",
+                message: "Node filter keywords (optional, e.g. US|JP -HK)",
+                messages: {
+                  zh: "节点过滤规则（选填，留空保留全部 HTTP/SOCKS5 节点；-关键词 表示排除，如 US|JP -香港）",
+                  "zh-TW":
+                    "節點過濾規則（選填，留空保留全部 HTTP/SOCKS5 節點；-關鍵字 表示排除，如 US|JP -香港）",
+                },
+                placeholder: "留空不过滤，例如：US|JP -香港",
+                required: false,
+              };
+            }
+            if (!("rotateEveryMin" in inputs)) {
+              return {
+                type: "text",
+                key: "rotateEveryMin",
+                message: "Auto-rotation interval in minutes (default 60, 0 for manual only)",
+                messages: {
+                  zh: "自动轮转间隔（分钟，默认 60 分钟；填 0 表示仅手动轮转）",
+                  "zh-TW": "自動輪轉間隔（分鐘，預設 60 分鐘；填 0 表示僅手動輪轉）",
+                },
+                placeholder: "60",
+                required: false,
+              };
+            }
+            return null;
+          },
+          async authorize(inputs = {}) {
+            const currentSlot =
+              typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+            const imported = await importOrUpdateClashSubscription({
+              magpieDir,
+              url: inputs?.url,
+              name: inputs?.name,
+              slotCount: inputs?.slotCount,
+              filter: inputs?.filter,
+              rotateEveryMin: inputs?.rotateEveryMin,
+              baseURL,
+              client: _input?.client,
+              isMagpieHost,
+              currentSlot,
+              returnPrimary: true,
+              pluginProviderId: PROVIDER,
+              probeTimeoutMs,
+              probeConcurrency,
+              ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+            });
+            if (!imported.ok) return { type: "failed", error: imported.error };
+            return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
+          },
+        },
       ],
       async loader(getAuth) {
         const auth = await getAuth();
         if (!auth) return {};
         requirePublic(auth);
+        if (auth.metadata?.clashSubId) void triggerClashMaintenance();
         return {
           baseURL,
           apiKey: "public",
@@ -1672,53 +1863,141 @@ async function server(_input, options = {}) {
       },
       async usage(getAuth) {
         const auth = typeof getAuth === "function" ? await getAuth() : undefined;
+        if (auth?.metadata?.clashSubId) void triggerClashMaintenance();
+        const clashUsage = describeClashSubscriptionUsage(magpieDir, auth);
+        const hasClashSubs = readClashSubscriptions(magpieDir).length > 0;
+        const actions = hasCardActions
+          ? [
+              {
+                id: "sync-proxies",
+                label: "Sync Magpie proxies",
+                labels: {
+                  zh: "同步 Magpie 代理账号",
+                  "zh-TW": "同步 Magpie 代理帳號",
+                },
+              },
+              ...(hasClashSubs
+                ? [
+                    {
+                      id: "rotate-clash",
+                      label: "Rotate Clash nodes now",
+                      labels: {
+                        zh: "立即轮转订阅节点",
+                        "zh-TW": "立即輪轉訂閱節點",
+                      },
+                    },
+                    {
+                      id: "refresh-clash",
+                      label: "Refresh Clash subscriptions",
+                      labels: {
+                        zh: "刷新 Clash 订阅并测活",
+                        "zh-TW": "重新整理 Clash 訂閱並測活",
+                      },
+                    },
+                  ]
+                : []),
+            ]
+          : undefined;
+        if (clashUsage) {
+          return {
+            windows: [],
+            ...clashUsage,
+            ...(actions ? { actions } : {}),
+          };
+        }
         const proxyLabel = describeAccountProxy(magpieDir, auth, PROVIDER);
         return {
           plan: proxyLabel ? `OpenCode Zen Free · ${proxyLabel}` : "OpenCode Zen Free",
           windows: [],
-          ...(hasCardActions
-            ? {
-                actions: [
-                  {
-                    id: "sync-proxies",
-                    label: "Sync Magpie proxies",
-                    labels: {
-                      zh: "同步 Magpie 代理账号",
-                      "zh-TW": "同步 Magpie 代理帳號",
-                    },
-                  },
-                ],
-              }
-            : {}),
+          ...(actions ? { actions } : {}),
         };
       },
-      async action(_getAuth, _provider, { id } = {}) {
-        if (id !== "sync-proxies") throw new Error(`Unknown action: ${id}`);
-        const currentSlot =
-          typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
-        const synced = await syncProxyAccounts({
-          magpieDir,
-          client: _input?.client,
-          isMagpieHost,
-          currentSlot,
-          scope: "all",
-          returnPrimary: false,
-          pluginProviderId: PROVIDER,
-        });
-        if (!synced.ok) throw new Error(synced.error);
-        const en =
-          synced.added > 0
-            ? `Added ${synced.added} proxy account(s); ${synced.total} total bound.`
-            : `All ${synced.total} Magpie proxy account(s) are already synced.`;
-        const zh =
-          synced.added > 0
-            ? `已新增 ${synced.added} 个代理账号，共 ${synced.total} 个代理已绑定。`
-            : `全部 ${synced.total} 个 Magpie 代理账号均已同步绑定。`;
-        const zhTW =
-          synced.added > 0
-            ? `已新增 ${synced.added} 個代理帳號，共 ${synced.total} 個代理已綁定。`
-            : `全部 ${synced.total} 個 Magpie 代理帳號均已同步綁定。`;
-        return { message: en, messages: { zh, "zh-TW": zhTW } };
+      async action(getAuth, _provider, { id, signal } = {}) {
+        const auth = typeof getAuth === "function" ? await getAuth() : undefined;
+        if (id === "sync-proxies") {
+          const currentSlot =
+            typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+          const synced = await syncProxyAccounts({
+            magpieDir,
+            client: _input?.client,
+            isMagpieHost,
+            currentSlot,
+            scope: "all",
+            returnPrimary: false,
+            pluginProviderId: PROVIDER,
+          });
+          if (!synced.ok) throw new Error(synced.error);
+          const en =
+            synced.added > 0
+              ? `Added ${synced.added} proxy account(s); ${synced.total} total bound.`
+              : `All ${synced.total} Magpie proxy account(s) are already synced.`;
+          const zh =
+            synced.added > 0
+              ? `已新增 ${synced.added} 个代理账号，共 ${synced.total} 个代理已绑定。`
+              : `全部 ${synced.total} 个 Magpie 代理账号均已同步绑定。`;
+          const zhTW =
+            synced.added > 0
+              ? `已新增 ${synced.added} 個代理帳號，共 ${synced.total} 個代理已綁定。`
+              : `全部 ${synced.total} 個 Magpie 代理帳號均已同步綁定。`;
+          return { message: en, messages: { zh, "zh-TW": zhTW } };
+        }
+        if (id === "rotate-clash") {
+          const res = await rotateClashSubscriptions({
+            magpieDir,
+            subscriptionId: auth?.metadata?.clashSubId || "",
+            client: _input?.client,
+            isMagpieHost,
+            pluginProviderId: PROVIDER,
+          });
+          if (!res.ok) throw new Error(res.error);
+          const summary = res.details
+            .map((d) =>
+              d.sampleNodes?.length
+                ? `${d.name}(${d.sampleNodes.join(", ")})`
+                : `${d.name}(${d.note || "无变化"})`,
+            )
+            .join("；");
+          return {
+            message: `Rotated ${res.rotatedSlots} slot(s) across ${res.rotatedSubs} Clash subscription(s): ${summary}`,
+            messages: {
+              zh: `已轮转 ${res.rotatedSubs} 个订阅共 ${res.rotatedSlots} 个槽位：${summary}`,
+              "zh-TW": `已輪轉 ${res.rotatedSubs} 個訂閱共 ${res.rotatedSlots} 個槽位：${summary}`,
+            },
+          };
+        }
+        if (id === "refresh-clash") {
+          const res = await refreshClashSubscriptions({
+            magpieDir,
+            subscriptionId: auth?.metadata?.clashSubId || "",
+            baseURL,
+            client: _input?.client,
+            isMagpieHost,
+            pluginProviderId: PROVIDER,
+            signal,
+            probeTimeoutMs,
+            probeConcurrency,
+            ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
+          });
+          if (!res.ok) {
+            const err = res.details?.map((d) => `${d.name}: ${d.error}`).join("; ") || res.error;
+            throw new Error(err || "刷新 Clash 订阅失败");
+          }
+          const summary = res.details
+            .map((d) =>
+              d.ok
+                ? `${d.name}(可用 ${d.healthyCount}/${d.probedCount}，活跃 ${d.activeSlots} 槽位)`
+                : `${d.name}(失败: ${d.error})`,
+            )
+            .join("；");
+          return {
+            message: `Refreshed ${res.refreshedSubs}/${res.totalSubs} Clash subscription(s): ${summary}`,
+            messages: {
+              zh: `已刷新 ${res.refreshedSubs}/${res.totalSubs} 个 Clash 订阅：${summary}`,
+              "zh-TW": `已重新整理 ${res.refreshedSubs}/${res.totalSubs} 個 Clash 訂閱：${summary}`,
+            },
+          };
+        }
+        throw new Error(`Unknown action: ${id}`);
       },
     },
     provider: {
