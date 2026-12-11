@@ -8,7 +8,7 @@
 
 | 插件目录 | Provider ID | 二开增强内容 | 上游仓库 | Magpie 安装命令 |
 | --- | --- | --- | --- | --- |
-| [`zen-free`](packages/zen-free) | `opencode-zen-free` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、多账号共享模型发现防超时、卡片实时显示代理及一键同步、多账号会话隔离 | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free` |
+| [`zen-free`](packages/zen-free) | `opencode-zen-free` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、从 Clash 订阅链接导入 HTTP/SOCKS5 节点（含过期时间与流量展示、测活建号、固定槽位定期轮转）、多账号共享模型发现防超时、多账号会话隔离 | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free` |
 
 ## 安装方式（`pkg-<名称>` 分支直装）
 

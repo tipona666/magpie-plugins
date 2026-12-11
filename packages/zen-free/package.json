@@ -1,7 +1,7 @@
 {
   "name": "@tipona666/opencode-zen-free-auth",
-  "version": "0.3.0",
-  "description": "OpenCode Zen 免费模型插件（支持多账号、Magpie IP 代理绑定、外部代理导入与多账号共享模型发现）",
+  "version": "0.4.0",
+  "description": "OpenCode Zen 免费模型插件（支持多账号、Magpie IP 代理绑定、外部代理导入、Clash 订阅节点轮转与共享模型发现）",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
@@ -11,6 +11,7 @@
     "opencode2.mjs",
     "provider.mjs",
     "magpie-proxies.mjs",
+    "clash-subscriptions.mjs",
     "models.mjs",
     "stream.mjs",
     "tool-response.mjs",

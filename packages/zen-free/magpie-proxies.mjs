@@ -44,7 +44,7 @@ function parseJsonObject(text) {
   }
 }
 
-function readJsonFileForRead(filePath) {
+export function readJsonFileForRead(filePath) {
   let raw;
   try {
     raw = readFileSync(filePath, "utf8");
@@ -84,7 +84,7 @@ function writeDurableBytes(filePath, data) {
   }
 }
 
-function writeJsonDurableWithBackup(filePath, object) {
+export function writeJsonDurableWithBackup(filePath, object) {
   if (existsSync(filePath)) {
     const currentRaw = readFileSync(filePath);
     if (!parseJsonObject(currentRaw.toString("utf8"))) {
@@ -103,7 +103,7 @@ function writeJsonDurableWithBackup(filePath, object) {
   writeDurableBytes(filePath, nextBytes);
 }
 
-async function withFileLock(lockPath, fn) {
+export async function withFileLock(lockPath, fn) {
   mkdirSync(dirname(lockPath), { recursive: true });
   const start = Date.now();
   let tries = 0;
@@ -435,8 +435,10 @@ export function buildAccountAuth({
   proxyRef = "",
   proxyName = "",
   source = "manual",
+  extraMetadata = undefined,
 }) {
   const metadata = {
+    ...(isObjectRecord(extraMetadata) ? extraMetadata : {}),
     email: accountName,
     name: accountName,
     source,
@@ -453,6 +455,18 @@ export function buildAccountAuth({
 
 export function sameZenFreeAccount(now, was) {
   if (!isObjectRecord(now) || !isObjectRecord(was)) return undefined;
+  const nowSubId = typeof now.metadata?.clashSubId === "string" ? now.metadata.clashSubId.trim() : "";
+  const wasSubId = typeof was.metadata?.clashSubId === "string" ? was.metadata.clashSubId.trim() : "";
+  if (nowSubId && wasSubId) {
+    const nowSlot = Number(now.metadata?.clashSlotIndex);
+    const wasSlot = Number(was.metadata?.clashSlotIndex);
+    if (nowSubId === wasSubId && Number.isInteger(nowSlot) && nowSlot > 0 && nowSlot === wasSlot) {
+      return true;
+    }
+    if (nowSubId !== wasSubId || nowSlot !== wasSlot) {
+      return false;
+    }
+  }
   const nowProxyId = typeof now.metadata?.proxyId === "string" ? now.metadata.proxyId.trim() : "";
   const wasProxyId = typeof was.metadata?.proxyId === "string" ? was.metadata.proxyId.trim() : "";
   if (
@@ -543,7 +557,7 @@ async function writeExtraAccountsDirect(magpieDir, entries) {
   });
 }
 
-async function persistExtraAccounts({ magpieDir, client, isMagpieHost, pluginProviderId, currentSlot, entries }) {
+export async function persistExtraAccounts({ magpieDir, client, isMagpieHost, pluginProviderId, currentSlot, entries }) {
   if (entries.length === 0) return;
   const viaClient = [];
   const viaDisk = [];
