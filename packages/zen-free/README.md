@@ -31,6 +31,24 @@
    - 每个账号行实时显示当前在 Magpie 中生效的代理名称、脱敏地址或 Clash 订阅节点与延迟（如 `OpenCode Zen Free · 订阅A · US-01 (180ms) · 可用 24/30 · 到期 2027-01-25`）。
    - 在 Clash 订阅槽位卡片上提供按订阅作用域的快捷按钮：**立即轮转本订阅节点**（`rotate-clash`）、**刷新本订阅并测活**（`refresh-clash`）、**删除本订阅及全部槽位**（`remove-clash`，带 Magpie 原生二次确认弹窗），以及 **同步 Magpie 代理账号**（`sync-proxies`）。
    - 严格保护凭据安全：代理用户名/密码、SSH 私钥与 Clash 订阅链接（含 token）绝不写入 `plugin-auth.json`、卡片展示或错误提示；完整代理地址仅以 `0600` 权限写入 `providers.json`，订阅配置仅以 `0600` 权限保存在 `zen-free-subscriptions.json`，完全不触碰 `settings.json`。
+5. **出口 IP 去重（槽位 = 额度，不是节点）**
+   - Zen 免费额度按出口 IP 计：同一个 Clash 订阅里多个节点经常共用一个出口地址，按节点建 10 个槽位实际只有 2~3 份额度。测活后会自动探测每个节点的出口 IP（`cloudflare.com/cdn-cgi/trace` 等），**同一出口 IP 只保留延迟最低的一个节点占槽位**，其余节点仍留在订阅里、供后续轮转使用。
+   - 槽位卡片与体检报告会显示 `出口 1.2.3.4`；槽位数量会自动收敛到独立出口 IP 的数量，并在体检报告中提示「可用出口 IP 不足」。
+   - 出口 IP 探测失败不会误杀节点：拿不到地址的节点各自保留一个槽位，只做健康排序。测活后每个可用节点会多一次出口 IP 请求；不想承担这次请求时，可用插件选项 `disableExitIpProbe: true` 关闭（槽位恢复为按节点计算）。
+6. **429 冷却记忆（按槽位记录，不再反复撞同一个烧穿的地址）**
+   - 请求返回 429 时，按账号槽位记录命中次数与恢复时间（优先 `Retry-After`，否则按免费额度规则记为下一个 `00:00 UTC`），写在 `zen-free-health.json`（`0600`）。
+   - 卡片上直接显示 `429 cooldown until 05:00 UTC (42m left)`；下一次成功请求会提前解除冷却。**不再只有 Magpie 侧故障转移、插件侧零记忆。**
+7. **免费代理池（公开列表 → 测活 → 按出口 IP 建号 → 定时重建）**
+   - 内置 19 个公开代理源（快速列表 7 个 + 每日列表 12 个，`ProxyScraper` / `monosans` / `prxchk` / `TheSpeedX` / `vakhov` / `Anonym0usWork1221` 等），自动解析 `host:port` 与 `scheme://`、`socks4` 按 SOCKS5 处理。
+   - 源级断路器：连续失败 3 次降级、5 次禁用 30 分钟，状态存在 `zen-free-sources.json`（`0600`），不再每次重建都撞死源。
+   - 取候选 → 并发测活（连通 Zen `/models`）→ 按出口 IP 去重 → 只建可用槽位，账号命名为 `[Free] #01`…，并记录在 `zen-free-free-pool.json`，卡片上的「重建免费代理池」可按上次的源范围与槽位数重建，节点变少时自动释放多余槽位。
+   - **定时重建（默认每 6 小时）**：到期自动重新拉源、重新测活，把已经死掉的节点和槽位删掉、换上新抓到的可用节点；重建间隔在创建时填写（`0` = 仅手动）。重建失败不会动现有槽位，只在 `zen-free-free-pool.json` 记下 `lastError` 与 `lastAttemptAt`，并把下一次尝试推迟一个间隔，避免源全挂时每 60 秒重试。
+   - 账号卡片上会显示池概况：`Free pool 3/5 · 3 egress · rebuilt 2h ago · next rebuild in 4h`；没有被可选插件选项 `disableFreePoolScheduler: true` 关掉时，宿主 60 秒的心跳会检查一次是否到期。
+   - **定位是兜底**：公共免费代理的 IP 常已被耗尽，默认只建 5 个、上限 20 个，随时可用 Clash 订阅或付费代理替换。
+8. **体检报告（离线，一条命令/一张卡片）**
+   - 卡片动作「体检报告」与 CLI（`node scripts/zen-doctor.mjs --dir <Magpie 配置目录> [--json] [--zh]`）输出同一份报告：订阅到期/流量、槽位与可用节点、独立出口 IP、被多个节点共用的出口地址、429 冷却中的槽位、过期未刷新的订阅。
+   - 免费池有独立一段（即使一个 Clash 订阅都没导入）：`槽位 3/5 · 独立出口 3 · 源 6/7 可用 · 2h 前重建 · 每 6h 重建（4h 后）`，并覆盖 `free-pool-empty` / `free-pool-shrunk` / `free-pool-error` / `free-pool-stale` / `free-pool-sources-down` / `free-pool-sources-disabled` 六种问题。
+   - 只读本地状态文件，不开任何 socket；发现问题时 CLI 以退出码 1 结束，方便 cron/CI 巡检。
 
 ### 外部导入支持的代理格式
 
@@ -43,6 +61,15 @@
 - JSON：字符串数组 `["http://..."]`、对象数组 `[{"name":"US-1","url":"http://...","user":"u","pass":"p"}]`（也支持 `host`+`port`+`protocol`）或 `{"proxies":[...]}`
 
 > 注：`ssh://` 代理与代理分组需依赖 Magpie 本地配置，请通过「设置 → 代理」添加后使用方式 1 或方式 2 绑定。
+
+### 插件状态文件（均在 Magpie 配置目录，`0600`）
+
+| 文件 | 内容 |
+| --- | --- |
+| `zen-free-subscriptions.json` | Clash 订阅、槽位与节点（含出口 IP） |
+| `zen-free-health.json` | 每个槽位的 429 次数与冷却截止时间 |
+| `zen-free-free-pool.json` | 免费代理池的源范围、槽位、自动重建间隔、上次结果与失败原因 |
+| `zen-free-sources.json` | 公开代理源的连续失败次数与禁用冷却 |
 
 ## 在 Magpie 中安装使用
 
@@ -68,6 +95,8 @@ magpie accounts import opencode-zen-free ~/proxies.txt --yes
    - **从外部文件或文本批量导入代理（不写入全局代理）**：输入本地文件路径或直接粘贴代理列表即可批量建号。
    - **从 Clash 订阅链接导入（解析 HTTP/SOCKS5 节点 · 到期展示 · 定期轮转）**：输入 Clash 订阅链接（或本地 `.yaml`）、固定槽位数、节点过滤词与自动轮转间隔，自动测活建号并在卡片上展示订阅到期时间、流量与快捷操作按钮。
    - **管理已导入的 Clash 订阅（按订阅分组查看 / 扩缩槽位 / 轮转刷新 / 删除）**：统一查看所有已导入订阅的状态，按单个订阅改名、调整槽位扩缩容、轮转刷新或一键删除整组账号。
+   - **免费代理池（公开列表 → 测活 → 按出口 IP 建号）**：选择快速列表或全部列表、槽位数与自动重建间隔（默认 360 分钟，0 = 仅手动），自动拉取、测活、去重后建立 `[Free] #01`… 账号；卡片上可用「重建免费代理池」立即重建。仅供兜底，默认 5 个。
+   - 账号卡片上的 **「体检报告」** 汇总订阅、槽位、独立出口 IP、共用出口地址与 429 冷却。
    - 也可直接在 OpenCode Zen Free 的菜单中点击 **「从文件导入账号…」**，选择 `.txt`/`.json` 文件或在多行文本框中粘贴代理列表。
 4. 后续也可随时在 Magpie 原生的 **供应商 → OpenCode Zen Free → 高级 → 代理** 中查看或调整任意账号的代理。
 5. 如在 Agent 中看不到 `OpenCode Zen Free` 的模型，请检查 **路由（Routing）** 中是否被某个勾选了「隐藏成员模型 / 仅以路由分组列出」的分组纳管。
@@ -85,6 +114,10 @@ magpie accounts import opencode-zen-free ~/proxies.txt --yes
 
 ```sh
 bun test
+
+# 离线体检（读取 Magpie 配置目录里的插件状态文件）
+node scripts/zen-doctor.mjs --dir ~/.config/magpie --zh
+node scripts/zen-doctor.mjs --json
 ```
 
 ## 开源协议
