@@ -522,6 +522,11 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   );
   assert.match(usage1.actions[2].confirms.zh, /住宅订阅A/);
 
+  // A slot after the first carries no group-wide buttons: with 30+ rows the
+  // same menu under every account is noise.
+  const usage2 = await hooks.auth.usage(async () => accounts1[1].auth);
+  assert.equal(usage2.actions, undefined);
+
   // Click card action "rotate-clash" -> SAME 2 fixed accounts, NEW pair of healthy proxies in place!
   const rotAction = await hooks.auth.action(async () => accounts1[0].auth, {}, { id: "rotate-clash" });
   assert.match(rotAction.messages.zh, /已轮转 1 个订阅共 2 个槽位/);
