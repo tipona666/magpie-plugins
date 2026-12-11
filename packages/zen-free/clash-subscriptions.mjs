@@ -2700,7 +2700,8 @@ export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()
     const nodeName = auth?.metadata?.clashNodeName || auth?.metadata?.proxyName || "";
     const expire = Number(auth?.metadata?.clashExpire) || 0;
     return {
-      plan: nodeName ? `OpenCode Zen Free · ${nodeName}` : "OpenCode Zen Free",
+      // The provider's name is the card's head already; repeat the node, not it.
+      plan: nodeName || "OpenCode Zen Free",
       ...(expire > 0 ? { until: new Date(expire * 1000).toISOString() } : {}),
     };
   }
@@ -2725,7 +2726,6 @@ export function describeClashSubscriptionUsage(magpieDir, auth, now = Date.now()
 
   const pausedCount = (sub.slots ?? []).filter(isPausedSlot).length;
   const planParts = [
-    "OpenCode Zen Free",
     sub.name,
     nodeName ? (latencyMs > 0 ? `${nodeName} (${latencyMs}ms)` : nodeName) : "",
     exitIp ? `出口 ${exitIp}` : "",
