@@ -46,17 +46,6 @@ function tokens(value) {
   return Math.trunc(n);
 }
 
-function formatTokens(value) {
-  const n = Math.max(0, Math.round(Number(value) || 0));
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) {
-    const k = n / 1000;
-    if (k < 999.5) return `${k.toFixed(k < 100 ? 1 : 0).replace(/\.0$/, "")}k`;
-  }
-  const m = n / 1_000_000;
-  return `${m.toFixed(m < 10 ? 2 : m < 100 ? 1 : 0).replace(/\.0+$/, "")}M`;
-}
-
 function zeroTotals() {
   return { in: 0, out: 0, cache: 0, total: 0 };
 }
@@ -221,21 +210,16 @@ export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
     ];
   }
   return models.map((model) => ({
-    // The model names the row in the All-accounts strip, as the other cards'
-    // model rows do; the account's own display says that the amount is today.
-    name: model.name,
+    // The model names the row in an account and in the All-accounts strip;
+    // "Today" keeps the amount from reading as a quota that resets.
+    name: `Today · ${model.name}`,
     amount: model.today.total,
+    // The reference is the same model's last 30 days, today included. It is a
+    // usage comparison, not a vendor allowance, so the window is set aside.
     limit: Math.max(model.days.total, model.today.total),
     unit: "tokens",
     // This is a usage figure, not a vendor allowance: keep it out of routing
     // and account caps, while mergeQuotas still adds it for the summary.
     aside: true,
-    // A null share keeps the account's own row as words rather than a meter
-    // (Magpie's quotaNoShare). The window still has a count and a limit, so
-    // mergeQuotas includes it in the All-accounts summary above the cards.
-    used: null,
-    display: `Today · ${formatTokens(model.today.total)} tokens${
-      model.today.cache ? ` · ${formatTokens(model.today.cache)} cached` : ""
-    }`,
   }));
 }
