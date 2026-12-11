@@ -2347,7 +2347,8 @@ async function server(_input, options = {}) {
           };
         }
         const proxyLabel = describeAccountProxy(magpieDir, auth, PROVIDER);
-        const basePlan = proxyLabel ? `OpenCode Zen Free · ${proxyLabel}` : "OpenCode Zen Free";
+        // The card's head names the provider; the plan is the node or proxy.
+        const basePlan = proxyLabel || "OpenCode Zen Free";
         return {
           plan: cooldown ? `${basePlan} · ${cooldown}` : basePlan,
           windows: [],
