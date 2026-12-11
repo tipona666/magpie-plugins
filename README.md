@@ -1,51 +1,51 @@
-# tipona666 Magpie Plugins
+# tipona666 Magpie 插件仓库
 
-Self-maintained [Magpie](https://usemagpie.ai) & [OpenCode](https://opencode.ai) plugins owned by `tipona666`.
+由 `tipona666` 自维护的 [Magpie](https://usemagpie.ai) / [OpenCode](https://opencode.ai) 插件仓库。
 
-Forked/customized plugins in this repository explicitly track their upstream repository, directory, version, and base commit in both `package.json` (`"upstream"`) and `UPSTREAM.md` so upstream changes can be audited and merged cleanly.
+本仓库中所有基于社区插件二开的项目，均会在各自的 `package.json`（`upstream` 字段）与 `UPSTREAM.md` 中明确标注上游仓库地址、目录路径、基准版本及 Commit，便于后续追踪和回归合并上游变更。
 
-## Plugins
+## 插件列表
 
-| Package | Provider ID | Enhancements | Upstream Source | Install in Magpie |
+| 插件目录 | Provider ID | 二开增强内容 | 上游仓库 | Magpie 安装命令 |
 | --- | --- | --- | --- | --- |
-| [`zen-free`](packages/zen-free) | `opencode-zen-free` | Multi-account pool, per-account Magpie IP proxy selection, one-click batch generation from Magpie's saved proxy list, live proxy status + `sync-proxies` card action, per-account session isolation | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free) (`0.1.35` @ `b2116249fa`) · [UPSTREAM.md](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:tipona666/plugins#pkg-zen-free` |
+| [`zen-free`](packages/zen-free) | `opencode-zen-free` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、卡片实时显示代理及一键同步、多账号会话隔离 | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free` |
 
-## Installation (`pkg-<name>` Branches)
+## 安装方式（`pkg-<名称>` 分支直装）
 
-Magpie's `github:<owner>/<repo>[#ref]` installer loads `package.json` from the repository branch root.
-To keep a clean monorepo under `packages/<name>` on `main` **and** support zero-setup installation directly from GitHub without publishing to npm:
+Magpie 通过 `github:<owner>/<repo>[#ref]` 安装插件时，需要分支根目录直接包含 `package.json`（不支持子目录路径）。
+为了在 `main` 分支保持规范的多插件 monorepo 结构，同时无需发布 npm 即可在 Magpie 中一键安装：
 
-- Every package under `packages/<name>` is automatically synced to a root-level distribution branch named `pkg-<name>` (e.g. `pkg-zen-free`).
-- Install or update directly in Magpie:
+- `packages/<名称>` 目录下的每个插件都会自动同步到对应的根目录分发分支 `pkg-<名称>`（例如 `pkg-zen-free`）。
+- 直接在命令行安装或更新：
   ```sh
-  magpie plugin add github:tipona666/plugins#pkg-zen-free
+  magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free
   magpie plugin login opencode-zen-free
   ```
-- In the Magpie desktop UI: **Plugins → Add plugin** → enter `github:tipona666/plugins#pkg-zen-free`.
+- 或在 Magpie 桌面端：**插件（Plugins）→ 添加插件** → 输入 `github:tipona666/magpie-plugins#pkg-zen-free`。
 
-> Note: If you previously installed the single-account `@magpie-community/opencode-zen-free-auth`, remove or disable it (or prefer `@tipona666/opencode-zen-free-auth` for `opencode-zen-free`).
+> 提示：如果你之前安装过社区单账号版 `@magpie-community/opencode-zen-free-auth`，建议先在 Magpie 中禁用或卸载它，或在偏好设置中选择 `@tipona666/opencode-zen-free-auth` 作为 `opencode-zen-free` 的服务插件。
 
-## Maintaining & Tracking Upstream
+## 日常维护与上游追踪
 
-- Run all package tests:
+- 运行全部插件单元测试：
   ```sh
   bun test packages/
   ```
-- Check upstream commits for all forked packages (reads `packages/*/package.json`'s `"upstream"` field via `gh`):
+- 一键检查所有二开插件的上游变更（自动读取 `packages/*/package.json` 中的 `upstream` 字段）：
   ```sh
   bash scripts/check-upstream.sh
   ```
-- Manually sync local `pkg-<name>` distribution branches (also runs automatically on push to `main` via GitHub Actions):
+- 本地同步 `pkg-<名称>` 分发分支（推送到 `main` 后 GitHub Actions 也会自动运行测试并同步分支）：
   ```sh
   bash scripts/sync-pkg-branch.sh
   ```
 
-## Adding Future Plugins
+## 新增其他插件规范
 
-1. Add a new folder under `packages/<name>/` with a valid `package.json`.
-2. If forked from an upstream repository, add an `"upstream"` object to `packages/<name>/package.json` (`repository`, `directory`, `package`, `version`, `commit`, `syncedAt`) and a `packages/<name>/UPSTREAM.md`.
-3. Update the table above and push to `main` — GitHub Actions will automatically test and publish the `pkg-<name>` branch.
+1. 在 `packages/<名称>/` 下创建插件目录及完整的 `package.json`。
+2. 如属于二开插件，请在 `packages/<名称>/package.json` 中记录 `upstream` 字段（`repository`、`directory`、`package`、`version`、`commit`、`syncedAt`），并编写 `packages/<名称>/UPSTREAM.md` 说明差异与上游合并步骤。
+3. 更新本 README 的插件列表并推送到 `main`，GitHub Actions 将自动执行测试并发布对应的 `pkg-<名称>` 分支。
 
-## License
+## 开源协议
 
 [MIT](./LICENSE)

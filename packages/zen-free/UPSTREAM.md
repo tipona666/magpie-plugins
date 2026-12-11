@@ -1,40 +1,46 @@
-# Upstream Tracking (`zen-free`)
+# 上游仓库追踪说明（`zen-free`）
 
-This package is a downstream fork of the official community `zen-free` plugin with multi-account and Magpie IP proxy binding support.
+本插件基于 Magpie 社区官方 `zen-free` 插件二开，新增多账号池与 Magpie IP 代理绑定功能。
 
-## Upstream Source
+## 上游信息
 
-- **Repository**: https://github.com/magpie-community/plugins
-- **Directory**: `packages/zen-free`
-- **Direct URL**: https://github.com/magpie-community/plugins/tree/main/packages/zen-free
-- **Package**: `@magpie-community/opencode-zen-free-auth`
-- **Base Version**: `0.1.35`
-- **Base Commit**: `b2116249fa2b843a919626d4f7477f96e194b24f` (`2026-12-09`, `zen-free: every tool not OpenCode's own goes under a hashed name (#2233)`)
-- **Last Synced**: `2026-12-11`
+- **上游仓库**：https://github.com/magpie-community/plugins
+- **上游目录**：`packages/zen-free`
+- **直达链接**：https://github.com/magpie-community/plugins/tree/main/packages/zen-free
+- **上游包名**：`@magpie-community/opencode-zen-free-auth`
+- **基准版本**：`0.1.35`
+- **基准 Commit**：`b2116249fa2b843a919626d4f7477f96e194b24f`（`2026-12-09`，`zen-free: every tool not OpenCode's own goes under a hashed name (#2233)`）
+- **最近同步日期**：`2026-12-11`
 
-## Downstream Changes (Keep When Syncing Upstream)
+## 二开改动清单（合并上游时需保留）
 
-| File | Status | Purpose |
+| 文件 | 状态 | 说明 |
 | --- | --- | --- |
-| `magpie-proxies.mjs` | Added | Reads Magpie `settings.json` saved proxies, binds per-account `accountProxies` in `providers.json`, manages multi-account naming/deduplication (`sameZenFreeAccount`), and runs batch proxy-to-account sync (`syncProxyAccounts`). |
-| `provider.mjs` | Modified | Removed `auth.single: true`; added two keyless sign-in methods (manual proxy pick + batch generation from Magpie proxy list); added `auth.same`, live proxy label + `sync-proxies` card action in `auth.usage` / `auth.action`; scoped generated `sessionID` per account (`authAccountScope`) to isolate sessions across IPs on failover. |
-| `package.json` | Modified | Changed package name to `@tipona666/opencode-zen-free-auth`, added `magpie-proxies.mjs` and `UPSTREAM.md` to `files`, and recorded `upstream` metadata. |
-| `keyless.test.mjs` | Modified | Updated assertions for multi-account keyless metadata (no `single: true`, two keyless methods). |
-| `multi-account.test.mjs` | Added | Unit and integration tests for multi-account creation, manual/batch Magpie proxy binding, card action sync, security (no credential leakage), and per-account session isolation. |
-| `README.md` | Modified | Documented multi-account & Magpie proxy binding workflows and upstream provenance. |
-| `models.mjs`, `stream.mjs`, `tool-response.mjs`, `opencode.mjs`, `opencode2.mjs`, `index.mjs` | Unchanged | Identical to upstream `b2116249fa2b843a919626d4f7477f96e194b24f` for minimal merge friction. |
+| `magpie-proxies.mjs` | 新增 | 读取 Magpie `settings.json` 代理列表、写入 `providers.json` 的 `accountProxies`、账号命名与去重（`sameZenFreeAccount`）、以及批量代理账号同步（`syncProxyAccounts`）。 |
+| `provider.mjs` | 修改 | 移除 `auth.single: true`；新增两种免密钥登录方式（单选代理 + 按代理列表一键批量生成）；新增 `auth.same`、卡片实时代理展示及 `sync-proxies` 卡片操作；按账号作用域隔离 `sessionID`。 |
+| `package.json` | 修改 | 包名改为 `@tipona666/opencode-zen-free-auth`，在 `files` 中加入 `magpie-proxies.mjs` 与 `UPSTREAM.md`，并补充 `upstream` 溯源字段。 |
+| `keyless.test.mjs` | 修改 | 适配多账号免密钥登录方式的断言（无 `single: true`，双 `keyless` 登录方式）。 |
+| `multi-account.test.mjs` | 新增 | 覆盖多账号、单选/批量代理绑定、卡片同步、凭据脱敏与按账号会话隔离的单元测试。 |
+| `README.md` | 修改 | 补充中文说明、多账号与代理绑定用法及上游来源标注。 |
+| `models.mjs`、`stream.mjs`、`tool-response.mjs`、`opencode.mjs`、`opencode2.mjs`、`index.mjs` | 未改动 | 与上游 `b2116249fa2b843a919626d4f7477f96e194b24f` 保持完全一致，便于直接覆盖升级。 |
 
-## How to Check & Merge Upstream Updates
+## 如何检查与回归合并上游变更
 
-1. Inspect commits in upstream `packages/zen-free` since the base commit:
+1. 在仓库根目录一键检查上游状态：
+   ```sh
+   bash scripts/check-upstream.sh
+   ```
+2. 查看基准 Commit 之后上游 `packages/zen-free` 的提交记录：
    ```sh
    gh api 'repos/magpie-community/plugins/commits?path=packages/zen-free&since=2026-12-09T08:12:23Z' \
      --jq '.[] | "\(.sha[0:10]) \(.commit.committer.date) \(.commit.message | split("\n")[0])"'
    ```
-2. View upstream diff from `b2116249fa2b843a919626d4f7477f96e194b24f` to latest `main`:
+3. 查看具体改动补丁：
    ```sh
    gh api repos/magpie-community/plugins/compare/b2116249fa2b843a919626d4f7477f96e194b24f...main \
      --jq '.files[] | select(.filename | startswith("packages/zen-free/")) | {filename, status, patch}'
    ```
-3. Re-apply upstream updates to unchanged files directly (`models.mjs`, `stream.mjs`, `tool-response.mjs`, `opencode2.mjs`) and merge `provider.mjs` changes cleanly around the `auth` and `sessionID` hooks.
-4. Update `package.json`'s `upstream.commit` / `upstream.version` and this `UPSTREAM.md`, then run `bun test`.
+4. 合并方式建议：
+   - 未改动的文件（`models.mjs`、`stream.mjs`、`tool-response.mjs`、`opencode2.mjs` 等）可直接同步上游最新版本；
+   - `provider.mjs` 重点保留 `auth` 区块与 `sessionID` 账号作用域参数，按需合入上游的协议/请求头/工具兼容修复；
+   - 更新 `package.json` 的 `upstream.commit` / `upstream.version` 与本文件后运行 `bun test` 验证，推送 `main` 即可由 CI 自动更新 `pkg-zen-free` 分支。
