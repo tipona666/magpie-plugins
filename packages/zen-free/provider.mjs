@@ -2249,9 +2249,14 @@ async function server(_input, options = {}) {
         const allSubs = readClashSubscriptions(magpieDir);
         const ownSub = ownSubId ? allSubs.find((s) => s.id === ownSubId) : null;
         const hasClashSubs = allSubs.length > 0;
+        // With 30+ slot accounts Magpie draws one row per account; repeating the
+        // subscription-wide buttons on every row is noise. Keep them on the
+        // primary slot (or a standalone account), where they act on the group.
+        const slotIndex = Number(auth?.metadata?.clashSlotIndex) || 0;
+        const cardActionsHere = slotIndex === 1 || (!ownSubId && !slotIndex);
         const health = accountHealth(readHealth(magpieDir), authAccountScope(auth));
         const cooldown = cooldownText(health);
-        const actions = hasCardActions
+        const actions = hasCardActions && cardActionsHere
           ? ownSub
             ? [
                 {
