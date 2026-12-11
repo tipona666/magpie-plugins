@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   describeClashSubscriptionUsage,
   filterClashNodes,
+  importOrUpdateClashSubscription,
   maintainDueClashSubscriptions,
   parseClashSubscription,
   parseSubscriptionUserinfo,
@@ -16,6 +17,7 @@ import {
   probeProxyNodes,
   readClashSubscriptions,
   redactSubscriptionUrl,
+  rotateClashSubscriptions,
 } from "./clash-subscriptions.mjs";
 import { ZenFreePlugin } from "./index.mjs";
 import { readAccountProxies, readZenFreeAccounts, sameZenFreeAccount } from "./magpie-proxies.mjs";
@@ -462,6 +464,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   const hooks = await ZenFreePlugin(host.input, {
     baseURL: `http://127.0.0.1:${zenServer.address().port}/v1`,
     disableClashScheduler: true,
+        disableExitIpProbe: true,
     probeTimeoutMs: 2_000,
   });
 
@@ -515,7 +518,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(usage1.windows[0].used, 30);
   assert.deepEqual(
     usage1.actions.map((a) => a.id),
-    ["rotate-clash", "refresh-clash", "remove-clash", "sync-proxies"],
+    ["rotate-clash", "refresh-clash", "remove-clash", "sync-proxies", "doctor"],
   );
   assert.match(usage1.actions[2].confirms.zh, /住宅订阅A/);
 
@@ -714,6 +717,7 @@ test("Clash subscriptions enforce strict 1-to-1 unique node allocation across ma
   const hooks = await ZenFreePlugin(host.input, {
     baseURL: `http://127.0.0.1:${zenServer.address().port}/v1`,
     disableClashScheduler: true,
+        disableExitIpProbe: true,
     probeTimeoutMs: 2_000,
   });
 
@@ -774,4 +778,72 @@ test("Clash subscriptions enforce strict 1-to-1 unique node allocation across ma
   const boundAfterRecover = Object.values(readAccountProxies(dir).accountProxies);
   assert.equal(boundAfterRecover.length, 4);
   assert.equal(new Set(boundAfterRecover).size, 4, "all 4 recovered slots must bind 4 unique proxy nodes");
+});
+test("import spreads slots over distinct egress IPs, records each slot exit IP, and shows it on the card", async (t) => {
+  // Four nodes, two egress addresses: Zen meters the address, so only two
+  // slots are worth creating.
+  const yaml = [
+    "proxies:",
+    '  - { name: "A-01", type: http, server: 10.0.0.1, port: 8081 }',
+    '  - { name: "A-02", type: http, server: 10.0.0.2, port: 8082 }',
+    '  - { name: "A-03", type: http, server: 10.0.0.3, port: 8083 }',
+    '  - { name: "A-04", type: http, server: 10.0.0.4, port: 8084 }',
+  ].join("\n");
+  const subServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/yaml" });
+    res.end(yaml);
+  });
+  subServer.listen(0, "127.0.0.1");
+  await once(subServer, "listening");
+  t.after(() => {
+    subServer.closeAllConnections();
+    subServer.close();
+  });
+
+  const exitIpByPort = {
+    8081: "203.0.113.7",
+    8082: "203.0.113.7",
+    8083: "198.51.100.4",
+    8084: "198.51.100.4",
+  };
+  const dir = makeMagpieDir(t);
+  const host = makeFakeHost(dir);
+
+  const imported = await importOrUpdateClashSubscription({
+    magpieDir: dir,
+    url: `http://127.0.0.1:${subServer.address().port}/sub.yaml`,
+    name: "Egress",
+    slotCount: 4,
+    client: host.input.client,
+    isMagpieHost: true,
+    currentSlot: "opencode-zen-free",
+    probeNode: async (_ref) => ({ ok: true, latencyMs: 100 }),
+    exitIpProbe: async (ref) => ({ ok: true, ip: exitIpByPort[new URL(ref).port], latencyMs: 30 }),
+  });
+
+  assert.equal(imported.ok, true);
+  assert.equal(imported.healthyCount, 4, "every node still reports healthy");
+  assert.equal(imported.distinctCount, 2, "two egress addresses out of four nodes");
+  assert.equal(imported.activeSlots, 2, "one slot per egress address, not per node");
+  assert.deepEqual(
+    imported.subscription.slots.map((slot) => slot.exitIp).sort(),
+    ["198.51.100.4", "203.0.113.7"],
+  );
+
+  const auth = host.readAuth()[imported.subscription.slots[0].slotKey];
+  assert.ok(auth.metadata.clashExitIp, "the slot auth records the egress address");
+  const usage = describeClashSubscriptionUsage(dir, auth);
+  assert.match(usage.plan, /出口 (?:198\.51\.100\.4|203\.0\.113\.7)/);
+
+  // Rotation keeps the same invariant: never two slots on one address.
+  const rotated = await rotateClashSubscriptions({
+    magpieDir: dir,
+    client: host.input.client,
+    isMagpieHost: true,
+    currentSlot: "opencode-zen-free",
+  });
+  assert.equal(rotated.ok, true);
+  const slots = readClashSubscriptions(dir)[0].slots;
+  assert.equal(slots.length, 2);
+  assert.equal(new Set(slots.map((slot) => slot.exitIp)).size, 2, "rotated slots stay on distinct addresses");
 });
