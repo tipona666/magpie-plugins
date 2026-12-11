@@ -59,7 +59,6 @@ import {
   summarizeHealth,
 } from "./proxy-health.mjs";
 import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
-import { FAST_SOURCES, FREE_SOURCES, freePoolStatus, importFreeProxyPool, maintainFreePool, readFreePool } from "./free-proxies.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
 
@@ -750,13 +749,6 @@ export function traceHeaders(session) {
   return { b3: `${trace}-${span}-1-${hex(8)}`, traceparent: `00-${trace}-${span}-01` };
 }
 
-function poolSpan(ms) {
-  const minutes = Math.max(0, Math.round((Number(ms) || 0) / 60_000));
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 60 * 48) return `${Math.round(minutes / 60)}h`;
-  return `${Math.round(minutes / (60 * 24))}d`;
-}
-
 async function server(_input, options = {}) {
   const baseURL = httpURL(options.baseURL ?? DEFAULT_BASE);
   const catalogURL = httpURL(options.catalogURL ?? CATALOG);
@@ -1104,31 +1096,6 @@ async function server(_input, options = {}) {
       : 60_000;
 
   let clashMaintenancePromise = null;
-  let freePoolMaintenancePromise = null;
-  // The free pool rebuilds itself on its own interval: dead nodes and dead
-  // sources are dropped, fresh candidates are probed and bound in place.
-  function triggerFreePoolMaintenance() {
-    if (!magpieDir || freePoolMaintenancePromise) return freePoolMaintenancePromise;
-    if (options.disableFreePoolScheduler === true) return undefined;
-    freePoolMaintenancePromise = maintainFreePool({
-      magpieDir,
-      baseURL,
-      client: _input?.client,
-      isMagpieHost,
-      currentSlot:
-        typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "",
-      pluginProviderId: PROVIDER,
-      probeTimeoutMs,
-      probeConcurrency,
-      ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
-      ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
-    })
-      .catch(() => ({ ok: false, skipped: "error" }))
-      .finally(() => {
-        freePoolMaintenancePromise = null;
-      });
-    return freePoolMaintenancePromise;
-  }
   function triggerClashMaintenance() {
     if (!magpieDir || clashMaintenancePromise) return clashMaintenancePromise;
     clashMaintenancePromise = maintainDueClashSubscriptions({
@@ -1154,7 +1121,6 @@ async function server(_input, options = {}) {
       if (readClashSubscriptions(magpieDir).length > 0) {
         void triggerClashMaintenance();
       }
-      void triggerFreePoolMaintenance();
     }, clashCheckIntervalMs);
     clashTimer.unref?.();
   }
@@ -2121,96 +2087,6 @@ async function server(_input, options = {}) {
             return { type: "success", key: "public", metadata: updated.primary.auth.metadata };
           },
         },
-        {
-          type: "api",
-          keyless: true,
-          label: "Free proxy pool (public lists, one slot per egress IP)",
-          labels: {
-            zh: "免费代理池（公开列表 · 测活后按出口 IP 建号）",
-            "zh-TW": "免費代理池（公開清單 · 測活後按出口 IP 建號）",
-          },
-          placeholder: "public",
-          async ask(inputs = {}) {
-            if (!inputs?.scope) {
-              return {
-                type: "select",
-                key: "scope",
-                message: "Which public proxy lists should be fetched?",
-                messages: {
-                  zh: "选择要抓取的公开代理列表（免费代理质量差，仅作兜底）",
-                  "zh-TW": "選擇要抓取的公開代理清單（免費代理品質較差，僅作備援）",
-                },
-                options: [
-                  {
-                    value: "fast",
-                    label: `Fast lists (${FAST_SOURCES.length} sources, refreshed every few minutes)`,
-                    labels: {
-                      zh: `快速列表（${FAST_SOURCES.length} 个源，5~30 分钟更新）`,
-                      "zh-TW": `快速清單（${FAST_SOURCES.length} 個源，5~30 分鐘更新）`,
-                    },
-                  },
-                  {
-                    value: "all",
-                    label: `All lists (${FREE_SOURCES.length} sources, larger but slower)`,
-                    labels: {
-                      zh: `全部列表（${FREE_SOURCES.length} 个源，量大但更慢）`,
-                      "zh-TW": `全部清單（${FREE_SOURCES.length} 個源，量大但較慢）`,
-                    },
-                  },
-                ],
-              };
-            }
-            if (!("slotCount" in inputs)) {
-              return {
-                type: "text",
-                key: "slotCount",
-                message: "Slots to build (default 5, max 20; one per distinct egress IP)",
-                messages: {
-                  zh: "要建立的槽位数量（默认 5，上限 20；每个独立出口 IP 一个账号）",
-                  "zh-TW": "要建立的槽位數量（預設 5，上限 20；每個獨立出口 IP 一個帳號）",
-                },
-                placeholder: "5",
-                required: false,
-              };
-            }
-            if (!("refreshEveryMin" in inputs)) {
-              return {
-                type: "text",
-                key: "refreshEveryMin",
-                message: "Rebuild interval in minutes (default 360, 0 = manual only)",
-                messages: {
-                  zh: "自动重建间隔（分钟，默认 360，0 = 仅手动重建）",
-                  "zh-TW": "自動重建間隔（分鐘，預設 360，0 = 僅手動重建）",
-                },
-                placeholder: "360",
-                required: false,
-              };
-            }
-            return null;
-          },
-          async authorize(inputs = {}) {
-            const currentSlot =
-              typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
-            const pool = await importFreeProxyPool({
-              magpieDir,
-              scope: inputs?.scope || "fast",
-              slotCount: inputs?.slotCount,
-              refreshEveryMin: inputs?.refreshEveryMin,
-              baseURL,
-              client: _input?.client,
-              isMagpieHost,
-              currentSlot,
-              pluginProviderId: PROVIDER,
-              returnPrimary: true,
-              probeTimeoutMs,
-              probeConcurrency,
-              ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
-              ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
-            });
-            if (!pool.ok) return { type: "failed", error: pool.error };
-            return { type: "success", key: "public", metadata: pool.primary.auth.metadata };
-          },
-        },
 
       ],
       async loader(getAuth) {
@@ -2218,7 +2094,6 @@ async function server(_input, options = {}) {
         if (!auth) return {};
         requirePublic(auth);
         if (auth.metadata?.clashSubId) void triggerClashMaintenance();
-        if (auth.metadata?.source === "free-pool") void triggerFreePoolMaintenance();
         return {
           baseURL,
           apiKey: "public",
@@ -2376,7 +2251,6 @@ async function server(_input, options = {}) {
         const hasClashSubs = allSubs.length > 0;
         const health = accountHealth(readHealth(magpieDir), authAccountScope(auth));
         const cooldown = cooldownText(health);
-        const hasFreePool = Boolean(readFreePool(magpieDir).pool);
         const actions = hasCardActions
           ? ownSub
             ? [
@@ -2422,15 +2296,6 @@ async function server(_input, options = {}) {
                   label: "Health report",
                   labels: { zh: "体检报告", "zh-TW": "體檢報告" },
                 },
-                ...(hasFreePool
-                  ? [
-                      {
-                        id: "refill-free",
-                        label: "Refill free-proxy pool",
-                        labels: { zh: "重建免费代理池", "zh-TW": "重建免費代理池" },
-                      },
-                    ]
-                  : []),
               ]
             : [
                 {
@@ -2466,15 +2331,6 @@ async function server(_input, options = {}) {
                   label: "Health report",
                   labels: { zh: "体检报告", "zh-TW": "體檢報告" },
                 },
-                ...(hasFreePool
-                  ? [
-                      {
-                        id: "refill-free",
-                        label: "Refill free-proxy pool",
-                        labels: { zh: "重建免费代理池", "zh-TW": "重建免費代理池" },
-                      },
-                    ]
-                  : []),
               ]
           : undefined;
         if (clashUsage) {
@@ -2487,25 +2343,8 @@ async function server(_input, options = {}) {
         }
         const proxyLabel = describeAccountProxy(magpieDir, auth, PROVIDER);
         const basePlan = proxyLabel ? `OpenCode Zen Free · ${proxyLabel}` : "OpenCode Zen Free";
-        const poolStatus =
-          hasFreePool && auth?.metadata?.source === "free-pool" ? freePoolStatus(magpieDir) : undefined;
-        const poolLine = poolStatus?.exists
-          ? [
-              `Free pool ${poolStatus.slots}/${poolStatus.slotCount}`,
-              `${poolStatus.distinctAddresses} egress`,
-              poolStatus.lastBuiltAt ? `rebuilt ${poolSpan(Date.now() - poolStatus.lastBuiltAt)} ago` : "",
-              poolStatus.refreshEveryMin > 0
-                ? poolStatus.dueAt > 0 && poolStatus.dueAt <= Date.now()
-                  ? "rebuild due"
-                  : `next rebuild in ${poolSpan(poolStatus.dueAt - Date.now())}`
-                : "manual rebuild only",
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : "";
-        const plan = poolLine ? `${basePlan} · ${poolLine}` : basePlan;
         return {
-          plan: cooldown ? `${plan} · ${cooldown}` : plan,
+          plan: cooldown ? `${basePlan} · ${cooldown}` : basePlan,
           windows: [],
           ...(actions ? { actions } : {}),
         };
@@ -2519,39 +2358,6 @@ async function server(_input, options = {}) {
             messages: {
               zh: formatDoctorReport(report, "zh"),
               "zh-TW": formatDoctorReport(report, "zh"),
-            },
-          };
-        }
-        if (id === "refill-free") {
-          const saved = readFreePool(magpieDir).pool;
-          const currentSlot =
-            typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
-          const res = await importFreeProxyPool({
-            magpieDir,
-            scope: saved?.scope ?? "fast",
-            slotCount: saved?.slotCount,
-            maxCandidates: saved?.maxCandidates,
-            refreshEveryMin: saved?.refreshEveryMin,
-            baseURL,
-            client: _input?.client,
-            isMagpieHost,
-            currentSlot,
-            pluginProviderId: PROVIDER,
-            probeTimeoutMs,
-            probeConcurrency,
-            ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
-            ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
-          });
-          if (!res.ok) throw new Error(res.error);
-          const sample = res.slots
-            .slice(0, 3)
-            .map((slot) => `${slot.nodeName}${slot.exitIp ? ` (${slot.exitIp})` : ""}`)
-            .join(", ");
-          return {
-            message: `Rebuilt ${res.slots.length} free-pool slot(s) out of ${res.candidateCount} candidates: ${sample}`,
-            messages: {
-              zh: `已从 ${res.candidateCount} 个候选节点重建 ${res.slots.length} 个免费池槽位：${sample}`,
-              "zh-TW": `已從 ${res.candidateCount} 個候選節點重建 ${res.slots.length} 個免費池槽位：${sample}`,
             },
           };
         }
