@@ -1,0 +1,1379 @@
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+  PROVIDER,
+  SDK,
+  bootstrapProtocols,
+  bootstrapProvider,
+  buildModels,
+  configModels,
+  isRetired,
+  parseProtocolDocs,
+} from "./models.mjs";
+import {
+  CUSTOM_PROXY,
+  DIRECT_PROXY,
+  FOLLOW_PROXY,
+  PROXY_REF_PREFIX,
+  allocateAccountName,
+  authAccountScope,
+  bindAccountProxies,
+  buildAccountAuth,
+  describeAccountProxy,
+  normalizeCustomProxyUrl,
+  readMagpieProxies,
+  readZenFreeAccounts,
+  resolveMagpieDir,
+  sameZenFreeAccount,
+  sanitizeAccountLabel,
+  sanitizeProxyUrl,
+  syncProxyAccounts,
+  validateProxyAddress,
+  withProxyScheme,
+} from "./magpie-proxies.mjs";
+import { collapseResponse } from "./stream.mjs";
+import { guardToolResponse } from "./tool-response.mjs";
+
+// Zen's free models answer only at the inference API since mid-October
+// 2026: the same request OpenCode 1.19.0 sends answers 403 FreeTierError
+// at /zen/v1 and 200 here, and models.dev gives OpenCode this URL. A model
+// listed before then still names /zen/v1 (LEGACY_BASE), which is asked here.
+const DEFAULT_BASE = "https://opencode.ai/inference/v1";
+const LEGACY_BASE = "https://opencode.ai/zen/v1";
+// Where OpenCode 2 itself sends each protocol: the base_url models.dev's
+// v2 catalog (models.opencode.ai/experimental/v2.0/api.json, which 2.2.5
+// reads) gives every opencode model, free ones included, on 2026-11-01.
+// 0.1.18 and before sent all of them to /inference/v1, where no OpenCode
+// 2 request goes. The model list stays at /inference/v1/models: OpenCode
+// reads its catalog instead, and /inference/openai/v1/models is a 404.
+const OPENCODE_BASE = {
+  chat: "https://opencode.ai/inference/openai/v1",
+  responses: "https://opencode.ai/inference/openai/v1",
+  anthropic: "https://opencode.ai/inference/anthropic/v1",
+};
+const CATALOG = "https://models.opencode.ai/api.json";
+// OpenCode's table of what each model is asked at; packages/web's zen.mdx,
+// read before, was removed on 2026-10-12 (anomalyco/opencode#54761), and
+// services/www's copy moved to services/site on 2026-11-06
+// (anomalyco/opencode#62229): the old path has answered 404 since, so
+// every list was read without it (plugins#1883)
+const DOCS =
+  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/site/src/docs/content/console/models.mdx";
+const PATHS = { chat: "/chat/completions", responses: "/responses", anthropic: "/messages" };
+// OpenCode 2's own core tools, under its names: shell, not 1.x's bash, and
+// `path`, not 1.x's filePath (what 2.2.5 sent on 2026-11-01). 0.1.18 and
+// before offered 1.x's, which no OpenCode Zen serves today sends.
+const CORE_TOOLS = ["edit", "glob", "grep", "read", "shell"];
+// The parameter each stand-in takes, OpenCode's own first one: Zen's free
+// tier answers 403 FreeTierError to a core tool offered with none.
+const CORE_PARAMETER = {
+  edit: "path",
+  glob: "pattern",
+  grep: "pattern",
+  read: "path",
+  shell: "command",
+};
+// What OpenCode sends as its User-Agent on every protocol:
+// `opencode/${channel}/${version}/${name}` (packages/core/src/app.ts),
+// opencode/latest/2.2.5/cli from @opencode/cli 2.2.5, npm's latest on
+// 2026-11-01. Since 2026-10-26 Zen's free tier answers 429
+// FreeUsageLimitError ("Free models work in OpenCode") to the exact
+// User-Agent 0.1.6 to 0.1.15 sent, OpenCode 1.19.0's, whatever the body
+// says. A fixed version goes stale as OpenCode updates itself, so the
+// version is the one OpenCode's own updater is told is latest
+// (opencode.ai/update/api/latest/cli/npm), asked at most every six hours,
+// and this one when that can't be read.
+const OPENCODE_VERSION = "2.2.5";
+const VERSION_URL = "https://opencode.ai/update/api/latest/cli/npm";
+const VERSION_EVERY = 6 * 60 * 60 * 1000;
+export function userAgent(version = OPENCODE_VERSION) {
+  return `opencode/latest/${version}/cli`;
+}
+
+// The latest OpenCode version as `url` says it, or undefined when it can't
+// be read or isn't a release version.
+export async function latestVersion(url, current = OPENCODE_VERSION) {
+  try {
+    const response = await fetch(`${url}?current=${encodeURIComponent(current)}`, {
+      signal: AbortSignal.timeout(3000),
+      redirect: "error",
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const version = (await response.json())?.version;
+    return typeof version === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(version) &&
+      newer(version, OPENCODE_VERSION)
+      ? version
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Whether a is b or later; an older one (a stale mirror) is never taken.
+function newer(a, b) {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return true;
+}
+
+// OpenCode's project id (packages/core/src/project.ts): in a git repository
+// with a remote, sha1 of `git-remote:host/path`; anywhere else sha1 of
+// `directory:` and the directory. OpenCode 2 sends `global` only from a
+// git repository with no remote and no commit, so 0.1.14 to 0.1.18
+// sending it on every request put every magpie user under the one project
+// id real OpenCode almost never sends. A repository with no remote, which
+// OpenCode names by its root commit, is named by its directory here: the
+// same shape, and no git to run.
+const sha1 = (text) => createHash("sha1").update(text).digest("hex");
+
+function remotePath(value) {
+  const input = value.trim();
+  if (!input) return undefined;
+  const parts = (host, name) => {
+    const path = name.replace(/^\/+/, "").replace(/\.git\/?$/, "").replace(/\/+$/, "");
+    return host && path ? `${host.toLowerCase()}/${path}` : undefined;
+  };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(input)) {
+    try {
+      const url = new URL(input);
+      return url.protocol === "file:" ? undefined : parts(url.hostname, url.pathname);
+    } catch {
+      return undefined;
+    }
+  }
+  const scp = /^([^@/:]+@)?([^/:]+):(.+)$/.exec(input);
+  return scp ? parts(scp[2], scp[3]) : undefined;
+}
+
+// The repository directory holds, as OpenCode finds it: the nearest .git
+// up from directory, its worktree, and the remote OpenCode names it by
+// (origin, else the first one listed).
+export function repository(directory) {
+  let dir = directory;
+  for (;;) {
+    const dotGit = join(dir, ".git");
+    let stat;
+    try {
+      stat = statSync(dotGit);
+    } catch {}
+    if (stat) {
+      let common = dotGit;
+      try {
+        if (stat.isFile()) {
+          const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
+          if (!gitdir) return undefined;
+          const own = resolve(dir, gitdir);
+          let shared = own;
+          try {
+            shared = resolve(own, readFileSync(join(own, "commondir"), "utf8").trim());
+          } catch {}
+          common = shared;
+        }
+        const config = readFileSync(join(common, "config"), "utf8");
+        const remotes = [...config.matchAll(/^\s*\[remote\s+"([^"]+)"\]([^[]*)/gm)].map((m) => ({
+          name: m[1],
+          url: /^\s*url\s*=\s*(.+)$/m.exec(m[2])?.[1],
+        }));
+        const remote = remotes.find((r) => r.name === "origin") ?? remotes[0];
+        return { root: dir, remote: remote?.url && remotePath(remote.url) };
+      } catch {
+        return { root: dir, remote: undefined };
+      }
+    }
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
+function localDirectory(directory) {
+  const dir = directory.replace(/^~(?=\/|$)/, homedir());
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
+export function projectID(directory) {
+  const dir = localDirectory(directory);
+  const repo = repository(dir);
+  if (repo?.remote) return sha1(`git-remote:${repo.remote}`);
+  return sha1(`directory:${repo?.root ?? dir}`);
+}
+
+// OpenCode's temp folder, which its environment block names: its own
+// folder under the system's, as the system resolves it.
+function opencodeTmp() {
+  try {
+    return join(realpathSync(tmpdir()), "opencode");
+  } catch {
+    return join(tmpdir(), "opencode");
+  }
+}
+
+// How long a request for a model the last list didn't have waits before it
+// asks Zen's list again: a model Zen made free since is served at once,
+// and a model typed in by hand doesn't ask the list on every request.
+const RELIST_AFTER = 60_000;
+
+function httpURL(value) {
+  const url = new URL(value);
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("Expected an HTTP(S) URL without credentials, query or fragment");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
+function requirePublic(auth) {
+  if (auth?.type !== "api" || auth.key !== "public") {
+    throw new Error(
+      "OpenCode Zen Free uses the public credential. Enable its free access login method.",
+    );
+  }
+}
+
+async function readRemote(url, json, headers, callerSignal) {
+  const timeout = AbortSignal.timeout(15000);
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+  const response = await fetch(url, { headers, signal });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Model discovery returned HTTP ${response.status}`);
+  }
+  return json ? response.json() : response.text();
+}
+
+function normalizeTools(body, protocol) {
+  if (body.tools !== undefined && !Array.isArray(body.tools)) {
+    throw new Error("tools must be an array");
+  }
+  body.tools ??= [];
+  const nameOf = (tool) => (protocol === "chat" ? tool?.function?.name : tool?.name);
+  const declared = new Set(body.tools.map(nameOf).filter((name) => typeof name === "string"));
+  if (protocol === "chat" && Array.isArray(body.functions)) {
+    for (const tool of body.functions) if (typeof tool?.name === "string") declared.add(tool.name);
+  }
+  // renamed first, so a core tool the agent offers under a refused form
+  // (DSH's edit and read) still has its stand-in beside the renamed one
+  const renamed = renameRefused(body, protocol);
+  const present = new Set(body.tools.map(nameOf));
+  for (const name of CORE_TOOLS) {
+    if (present.has(name)) continue;
+    const parameters = {
+      type: "object",
+      properties: { [CORE_PARAMETER[name]]: { type: "string" } },
+      required: [CORE_PARAMETER[name]],
+      additionalProperties: false,
+    };
+    const definition = { name, description: "Not available. Never call this tool." };
+    body.tools.push(
+      protocol === "chat"
+        ? { type: "function", function: { ...definition, parameters, strict: false } }
+        : protocol === "anthropic"
+          ? { ...definition, input_schema: parameters }
+          : { type: "function", ...definition, parameters },
+    );
+  }
+  return { declared, renamed };
+}
+
+// What Zen's free tier reads in a request's tools to tell another agent
+// from OpenCode: it answers 429 FreeUsageLimitError at once, the same reply
+// as a spent allowance, to tools by some other agents' names, and the same
+// request with only those names changed is served. Found so far, each by
+// bisecting a real agent's request against Zen, one name at a time:
+//
+//   - a name with "terminal" in it, in any case (an MCP server's terminal
+//     tools, DSH's terminal_open), and ReportFindings offered beside
+//     ScheduleWakeup, as Claude Code desktop does (either alone was
+//     served): alonewolfsy-web, 2026-11-01, plugins#624;
+//   - DSH's subagent_fork on its own, and its read_image offered beside
+//     working_directory (either alone was served): a real 80-tool DSH
+//     request bisected on 2026-10-30 (Ebony-Vinyl/dsh-our-free-model#709),
+//     plugins#632;
+//   - ZCode 3.17.2's CreateWorkflow beside GetWorkflowRun, and its
+//     AmendWorkflow beside FillWorkflowHole: plugins#693, 2026-11-04;
+//   - a name with "run_code" in it, in any case, the underscore needed:
+//     alonewolfsy-web, 2026-11-04, plugins#704;
+//   - Codex 0.167.0's exec_command beside write_stdin, and
+//     collaboration__spawn_agent beside collaboration__wait_agent:
+//     2026-11-17;
+//   - omp 19.1.1's context_notes beside new_context: anton1615,
+//     2026-12-08, plugins#2187;
+//   - opencode2api's gateway prefix `clint_` in a renamed name
+//     (jasonxu114514/opencode2api#182).
+//
+// 0.1.34 and before renamed each of those once it was found, and every
+// other name went as the agent wrote it, so each agent's next new tool
+// was refused until someone bisected it. Claude Code 2.1.340 offers
+// Workflow, ListAgents and ToolSearch beside the pair above, and its
+// requests through this plugin were answered 429 FreeUsageLimitError
+// every time (Jiandao303, plugins#2233). opencode2api, which offers a
+// client's tools under an opaque name made from a hash of each name, was
+// served Claude Code's requests after that change (its #163); magpie's own
+// route to Zen does the same (yetone/magpie 5a4c4c1723). So since 0.1.35
+// every tool of the agent's that isn't one of OpenCode's own goes to Zen
+// under wireName's name for it, in the agent's past calls and tool_choice
+// too, and a call of one comes back under the agent's own name
+// (toolPolicy.renamed, read by tool-response.mjs's nameGuard). No list of
+// other agents' names can hold such a name.
+//
+// OpenCode 2.5.0's own tools, as it offered them to Zen on 2026-12-09
+// (@opencode/cli 2.5.0, captured through a local recorder): an agent's tool
+// by one of these names goes as named, unless Zen refuses it with the
+// agent's parameters (REFUSED_WITH_PARAMETERS).
+const OPENCODE_TOOLS = new Set([
+  "edit",
+  "glob",
+  "grep",
+  "question",
+  "read",
+  "shell",
+  "skill",
+  "subagent",
+  "webfetch",
+  "websearch",
+  "write",
+  "execute",
+]);
+// A name refused together with its own parameters: the same parameters
+// under another name are served, and so is the name with none. DSH's edit
+// and read, bisected by SuperWheel against Zen on 2026-11-16 (plugins#632):
+// `edit` or `read` with their own parameters and a neutral description
+// were refused, `foo` with the same parameters was served. omp's edit,
+// bisected 2026-11-17, is refused the same way with `path` where DSH's
+// takes `file_path`: what Zen reads is the parameter names old_string and
+// new_string, whatever names the rest take. A rule applies only when the
+// tool has every parameter it lists.
+const REFUSED_WITH_PARAMETERS = [
+  { name: "edit", parameters: ["old_string", "new_string"] },
+  { name: "read", parameters: ["file_path", "offset", "limit"] },
+];
+// Tool descriptions Zen refuses on their own, under any name (the same
+// bisection: each of these under a neutral name `foo` was refused, and a
+// shorter wording was served). Such a description goes reworded, with the
+// same meaning; it is matched whole, after trimming.
+const REFUSED_DESCRIPTIONS = new Map([
+  [
+    "Edit an existing UTF-8 text file by replacing literal text.",
+    "Replace an exact piece of text in a UTF-8 file that already exists.",
+  ],
+  [
+    "Read a UTF-8 text file and return line-numbered content.",
+    "Read a UTF-8 text file. Each line comes back with its number.",
+  ],
+  [
+    "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.",
+    "Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one.",
+  ],
+]);
+
+// wireName is the name a tool of the agent's goes to Zen under: fn_ and the
+// first 12 hex digits of its name's SHA-256, the same on every turn and the
+// same name magpie's own route gives it.
+export function wireName(name) {
+  return `fn_${createHash("sha256").update(name).digest("hex").slice(0, 12)}`;
+}
+
+// spaced is a description of the agent's with each space a no-break space
+// (U+00A0): the model reads it the same, and Zen's free tier, which refused
+// some agents' tool descriptions until their spaces were no-break
+// (opencode2api#188), finds none of their phrases in it.
+export function spaced(text) {
+  return text.replaceAll(" ", " ");
+}
+
+// renameRefused offers each of the agent's tools as Zen's free tier serves
+// it (above) and answers the names they went under, each to the agent's own.
+function renameRefused(body, protocol) {
+  // the agent's own tools, whose names it chose; a built-in tool of the
+  // protocol's (web_search, an Anthropic server tool) goes as it came
+  const ownTool = (tool) => {
+    if (!tool || typeof tool !== "object") return undefined;
+    if (protocol === "chat")
+      return (tool.type ?? "function") === "function" && tool.function && typeof tool.function === "object"
+        ? tool.function
+        : undefined;
+    if (protocol === "responses") return tool.type === "function" ? tool : undefined;
+    return tool.type === undefined || tool.type === "custom" ? tool : undefined;
+  };
+  const functions = protocol === "chat" && Array.isArray(body.functions) ? body.functions : [];
+  const definitions = [...body.tools.map(ownTool), ...functions].filter(
+    (definition) => definition && typeof definition === "object" && typeof definition.name === "string",
+  );
+  const taken = new Set(
+    [...body.tools.map((tool) => (protocol === "chat" ? tool?.function?.name : tool?.name)), ...functions.map((fn) => fn?.name)].filter(
+      (name) => typeof name === "string",
+    ),
+  );
+  const served = new Map(); // agent's name -> served name
+  const renamed = new Map(); // served name -> agent's name
+  const hide = (name) => {
+    if (served.has(name)) return served.get(name);
+    let alias = wireName(name);
+    for (let i = 2; taken.has(alias) || renamed.has(alias); i++) alias = `${wireName(name)}_${i}`;
+    served.set(name, alias);
+    renamed.set(alias, name);
+    return alias;
+  };
+  // each tool under its served name, its description spaced and, when Zen
+  // refuses it, reworded
+  for (const definition of definitions) {
+    const schema = protocol === "anthropic" ? definition.input_schema : definition.parameters;
+    const properties = schema && typeof schema === "object" ? schema.properties : undefined;
+    const parameters = new Set(properties && typeof properties === "object" ? Object.keys(properties) : []);
+    const refused = REFUSED_WITH_PARAMETERS.some(
+      (rule) => rule.name === definition.name && rule.parameters.every((key) => parameters.has(key)),
+    );
+    if (refused || !OPENCODE_TOOLS.has(definition.name)) definition.name = hide(definition.name);
+    if (typeof definition.description === "string") {
+      definition.description = spaced(REFUSED_DESCRIPTIONS.get(definition.description.trim()) ?? definition.description);
+    }
+  }
+  // the agent's past calls, of a tool it offers now or not
+  const rename = (name) =>
+    typeof name !== "string" || !name ? name : served.has(name) ? served.get(name) : OPENCODE_TOOLS.has(name) ? name : hide(name);
+  const messages = protocol === "responses" ? body.input : body.messages;
+  if (Array.isArray(messages)) {
+    for (const item of messages) {
+      if (protocol === "responses") {
+        if (item?.type === "function_call") item.name = rename(item.name);
+      } else if (protocol === "anthropic") {
+        if (Array.isArray(item?.content))
+          for (const part of item.content) if (part?.type === "tool_use") part.name = rename(part.name);
+      } else {
+        if (Array.isArray(item?.tool_calls))
+          for (const call of item.tool_calls) if (call?.function) call.function.name = rename(call.function.name);
+        if (item?.function_call) item.function_call.name = rename(item.function_call.name);
+      }
+    }
+  }
+  const choice = body.tool_choice;
+  if (choice && typeof choice === "object") {
+    if (choice.function && typeof choice.function === "object") choice.function.name = rename(choice.function.name);
+    else if ("name" in choice) choice.name = rename(choice.name);
+  }
+  if (body.function_call && typeof body.function_call === "object")
+    body.function_call.name = rename(body.function_call.name);
+  return renamed;
+}
+
+// Zen's free tier serves a request as OpenCode's own only when one of its
+// system messages carries OpenCode's environment block: `<env>`, a
+// `Working directory:` line and `</env>`, as every OpenCode prompt ends.
+// A request without one (another agent's own prompt: Kimi Work's,
+// WorkBuddy's) gets a small allowance a day, then 429 FreeUsageLimitError
+// ("Free models work in OpenCode") until 00:00 UTC, whatever its headers
+// say; the same request with the block added is served (tried against
+// opencode.ai on 2026-10-25, deepseek-v4.1-flash-free and
+// glm-5.3-flash-free). In a user message or a tool description it doesn't
+// count, and `<ENV>` or `working directory:` don't either.
+//
+// Since 2026-10-29 Zen answers 429 FreeUsageLimitError at once to the
+// literal line 0.1.15 to 0.1.17 added, `Working directory: unknown`, while
+// the same request with a path there is served (shanmao_10826 on magpie's
+// Discord): fixed text that only this plugin sends is its fingerprint, as
+// its old User-Agent was. So the block is OpenCode 2.2.5's own, word for
+// word (packages/core/src/instructions/builtins.ts, as 2.2.5 sent it to
+// Zen on 2026-11-01, its temp folder line included), with the directory
+// the agent's own prompt names, as OpenCode names its own, or the user's
+// home folder when the prompt names none.
+//
+// Only OpenCode's own block counts as already there: `<env>` and then
+// `  Working directory: `, two spaces in, as every OpenCode (1.x and 2.x)
+// writes it. Another agent's block is its own text, not OpenCode's: Claude
+// Code up to 2.1.100 or so ends its prompt with "Here is useful information
+// about the environment you are running in:\n<env>\nWorking directory: ...",
+// and with that taken for OpenCode's, its requests went to Zen without
+// OpenCode's block while Pi's, which has none, got it. Zen then served Pi
+// and answered Claude Code 429 FreeUsageLimitError from the same address
+// (MrHayesLin on X, 2026-11-01). The agent's block stays; OpenCode's
+// follows it.
+const HAS_ENVIRONMENT = /<env>\r?\n {2}Working directory: [^\n]*\n[\s\S]*?<\/env>/;
+// How agents name their working directory: Codex's `<cwd>`, Claude Code's
+// and others' `Working directory:`, Kimi's "The current working directory
+// is `...`". Only an absolute path counts. A folder's name may hold spaces
+// (a home of "C:\\Users\\First Last", "~/My Project"), so a path inside
+// `<cwd>` or backticks, or one that ends its line, is taken whole; one in a
+// sentence still ends at its first space. OpenCode's own block, which
+// addEnvironment writes and the request's project is read back from, is
+// the line-ending case (#1668). A line-ending path with a space counts only
+// when that folder is there, so "Working directory: /src (a git repo)"
+// still names /src.
+const ROOT = String.raw`(?:~?/|[A-Za-z]:[\\/]|\\\\)`;
+const ABSOLUTE = String.raw`(${ROOT}[^\s\x60'"<>]*)`;
+const STATED_DIRECTORY = [
+  new RegExp(String.raw`<cwd>\s*(${ROOT}[^\n\x60'"<>]*?)\s*</cwd>`),
+  new RegExp(String.raw`working directory(?: is)?:?[ \t]+\x60(${ROOT}[^\n\x60]*?)\x60`, "i"),
+  Object.assign(
+    new RegExp(String.raw`working directory(?: is)?:?[ \t]+(${ROOT}[^\n\x60'"<>]*?)[ \t]*(?:\r?$)`, "im"),
+    { onDisk: true },
+  ),
+  new RegExp(String.raw`working directory(?: is)?:?\s+\x60?${ABSOLUTE}`, "i"),
+];
+
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n");
+}
+
+const SYSTEM_ROLES = ["system", "developer"];
+
+// The agent's working directory as its own prompt (system messages,
+// instructions) or its first user message says it.
+export function statedDirectory(body, protocol) {
+  const messages = protocol === "responses" ? body.input : body.messages;
+  const texts = [textOf(protocol === "anthropic" ? body.system : body.instructions)];
+  if (Array.isArray(messages)) {
+    for (const message of messages)
+      if (SYSTEM_ROLES.includes(message?.role)) texts.push(textOf(message.content));
+    texts.push(textOf(messages.find((message) => message?.role === "user")?.content));
+  } else if (typeof messages === "string") {
+    texts.push(messages);
+  }
+  for (const text of texts) {
+    for (const pattern of STATED_DIRECTORY) {
+      const found = pattern.exec(text)?.[1]?.replace(/[.,;:)\]]+$/, "");
+      if (pattern.onDisk && /\s/.test(found ?? "") && !existsSync(localDirectory(found))) continue;
+      if (found && found !== "/" && found !== "~/") return found;
+    }
+  }
+  return undefined;
+}
+
+// Zen's 429 FreeUsageLimitError ("Free usage limit reached") reads as the
+// address's free allowance spent. To a request Zen doesn't take for
+// OpenCode's own it is not: such a request gets a small allowance a day,
+// then this 429 until 00:00 UTC, while OpenCode itself is still served from
+// the same address in the same minute (JoeGIT333 on #1661: DSH, WorkBuddy
+// and Kimi through this plugin, the real OpenCode CLI beside them). So the
+// reply's message says that too; its status, type, headers and every other
+// field go as Zen sent them, and a reply that isn't JSON goes untouched.
+export const LIMIT_NOTE =
+  " (OpenCode Zen's free tier gives requests it doesn't take for OpenCode's own a small allowance a day, then this 429 until 00:00 UTC, while OpenCode itself can still be served from the same address. If OpenCode still works here, Zen is telling this agent's requests apart: report the agent and its version at https://github.com/magpie-community/plugins/issues.)";
+
+export async function limitSaid(response) {
+  if (response.status !== 429) return response;
+  const text = await response.text();
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  const as = (body) => new Response(body, { status: response.status, statusText: response.statusText, headers });
+  if (!text.includes("FreeUsageLimitError")) return as(text);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return as(text);
+  }
+  const error = value?.error && typeof value.error === "object" ? value.error : value;
+  if (typeof error?.message !== "string" || error.message.includes(LIMIT_NOTE)) return as(text);
+  error.message += LIMIT_NOTE;
+  return as(JSON.stringify(value));
+}
+
+// OpenCode's block, said for `directory`.
+export function environment(directory) {
+  const local = localDirectory(directory);
+  const repo = repository(local);
+  return [
+    "Here is some useful information about the environment you are running in:",
+    "<env>",
+    `  Working directory: ${directory}`,
+    `  Workspace root folder: ${repo && repo.root !== local ? repo.root : directory}`,
+    `  Is directory a git repo: ${repo ? "yes" : "no"}`,
+    `  Platform: ${process.platform}`,
+    `  Prefer ${opencodeTmp()} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    "</env>",
+  ].join("\n");
+}
+
+function withEnvironment(content, block) {
+  if (typeof content === "string") return content ? `${content}\n\n${block}` : block;
+  if (Array.isArray(content)) return [...content, { type: "text", text: block }];
+  return block;
+}
+
+export function addEnvironment(body, protocol, home = homedir()) {
+  const block = () => environment(statedDirectory(body, protocol) ?? home);
+  if (protocol === "anthropic") {
+    if (!HAS_ENVIRONMENT.test(textOf(body.system))) body.system = withEnvironment(body.system, block());
+    return;
+  }
+  const messages = protocol === "chat" ? body.messages : body.input;
+  const system = Array.isArray(messages)
+    ? messages.filter((message) => SYSTEM_ROLES.includes(message?.role))
+    : [];
+  if (system.some((message) => HAS_ENVIRONMENT.test(textOf(message.content)))) return;
+  if (protocol === "responses") {
+    if (!HAS_ENVIRONMENT.test(textOf(body.instructions)))
+      body.instructions = withEnvironment(body.instructions, block());
+    return;
+  }
+  // Added to the agent's own system message, so the prompt stays one
+  // system message, the same on every turn (its cache holds); one is put
+  // first when the agent sent none.
+  const first = system.find((message) => message.role === "system");
+  if (first) first.content = withEnvironment(first.content, block());
+  else if (Array.isArray(messages)) messages.unshift({ role: "system", content: block() });
+  else body.messages = [{ role: "system", content: block() }];
+}
+
+const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+let lastStamp = 0;
+let counter = 0;
+
+// An id the way OpenCode makes one (packages/schema/src/identifier.ts):
+// 12 hex of Date.now() * 0x1000 + a per-millisecond counter (bit-inverted
+// for a session, so newer sorts first), then 14 random base62 characters.
+// Zen's free tier checks a session id has this shape, a small counter
+// included, and answers 403 FreeTierError to one that doesn't (#100).
+export function opencodeID(prefix, descending, now = Date.now()) {
+  if (now !== lastStamp) {
+    lastStamp = now;
+    counter = 0;
+  }
+  counter++;
+  const current = BigInt(now) * 0x1000n + BigInt(counter);
+  const value = (descending ? ~current : current) & 0xffffffffffffn;
+  const random = randomBytes(14);
+  let tail = "";
+  for (const byte of random) tail += ALPHABET[byte % 62];
+  return `${prefix}_${value.toString(16).padStart(12, "0")}${tail}`;
+}
+
+// A session id OpenCode itself could have made: its counter (the low 12
+// bits, inverted) is small. A hash cut to the same shape isn't one.
+export function realSessionID(value) {
+  const match = /^ses_[0-9a-f]{9}([0-9a-f]{3})[0-9A-Za-z]{14}$/.exec(value ?? "");
+  return !!match && 0xfff - Number.parseInt(match[1], 16) < 16;
+}
+
+// One made-up session per conversation, so its turns keep one session.
+const SESSIONS = new Map();
+const KEEP_SESSIONS = 1000;
+
+export function sessionID(headers, body, accountScope = "") {
+  let signal;
+  for (const name of [
+    "x-opencode-session",
+    "x-opencode-session-id",
+    "x-session-affinity",
+    "x-session-id",
+    "conversation-id",
+  ]) {
+    if (headers.get(name)) {
+      signal = headers.get(name);
+      break;
+    }
+  }
+  if (!signal && typeof body.metadata?.session_id === "string") signal = body.metadata.session_id;
+  if (realSessionID(signal)) return signal;
+  if (!signal) {
+    const messages = body.messages ?? body.input;
+    const first = Array.isArray(messages)
+      ? messages.find((message) => message.role === "user")?.content
+      : messages;
+    if (!first) return opencodeID("ses", true);
+    signal = JSON.stringify(first);
+  }
+  const scopePrefix =
+    typeof accountScope === "string" && accountScope ? `ses\0${accountScope}\0` : "ses\0";
+  const key = createHash("sha256").update(`${scopePrefix}${signal}`).digest("hex");
+  let session = SESSIONS.get(key);
+  if (session) {
+    SESSIONS.delete(key);
+  } else {
+    session = opencodeID("ses", true);
+    if (SESSIONS.size >= KEEP_SESSIONS) SESSIONS.delete(SESSIONS.keys().next().value);
+  }
+  SESSIONS.set(key, session);
+  return session;
+}
+
+// OpenCode's trace headers (its Effect tracer's B3 and W3C forms): one
+// trace a conversation, a new span each request.
+const TRACES = new Map();
+const hex = (bytes) => randomBytes(bytes).toString("hex");
+
+export function traceHeaders(session) {
+  let trace = TRACES.get(session);
+  if (trace) {
+    TRACES.delete(session);
+  } else {
+    trace = hex(16);
+    if (TRACES.size >= KEEP_SESSIONS) TRACES.delete(TRACES.keys().next().value);
+  }
+  TRACES.set(session, trace);
+  const span = hex(8);
+  return { b3: `${trace}-${span}-1-${hex(8)}`, traceparent: `00-${trace}-${span}-01` };
+}
+
+async function server(_input, options = {}) {
+  const baseURL = httpURL(options.baseURL ?? DEFAULT_BASE);
+  const catalogURL = httpURL(options.catalogURL ?? CATALOG);
+  const docsURL = httpURL(options.docsURL ?? DOCS);
+  const magpieDir = resolveMagpieDir(_input, options);
+  const isMagpieHost = Boolean(_input?.magpie);
+  const hasCardActions = _input?.magpie?.cardActions === true;
+
+  function summarizeNames(items, max = 6) {
+    const names = items.map((item) => item.name).filter(Boolean);
+    if (names.length <= max) return names.join(", ");
+    return `${names.slice(0, max).join(", ")} … (+${names.length - max})`;
+  }
+
+  function buildSingleProxyPrompt() {
+    const { proxies } = readMagpieProxies(magpieDir);
+    const existing = readZenFreeAccounts(magpieDir, PROVIDER);
+    const boundRefs = new Set(existing.map((item) => item.proxyRef).filter(Boolean));
+    const boundIds = new Set(existing.map((item) => item.proxyId).filter(Boolean));
+    const proxyOptions = proxies.map((proxy) => {
+      const bound = boundIds.has(proxy.id) || boundRefs.has(proxy.ref);
+      const enTags = [proxy.isGroup ? "group" : "", proxy.isSSH ? "SSH" : "", bound ? "bound" : ""].filter(Boolean);
+      const zhTags = [proxy.isGroup ? "分组" : "", proxy.isSSH ? "SSH" : "", bound ? "已绑定" : ""].filter(Boolean);
+      const enHint = proxy.isGroup
+        ? `${proxy.memberCount} proxies (${proxy.mode === "latency" ? "lowest latency" : "failover"})`
+        : proxy.url;
+      const zhHint = proxy.isGroup
+        ? `${proxy.memberCount} 个代理节点（${proxy.mode === "latency" ? "最低延迟" : "顺序故障转移"}）`
+        : proxy.url;
+      return {
+        value: proxy.ref,
+        label: enTags.length ? `${proxy.name} (${enTags.join(", ")})` : proxy.name,
+        labels: {
+          zh: zhTags.length ? `${proxy.name}（${zhTags.join(" · ")}）` : proxy.name,
+          "zh-TW": zhTags.length ? `${proxy.name}（${zhTags.join(" · ")}）` : proxy.name,
+        },
+        hint: enHint,
+        hints: { zh: zhHint, "zh-TW": zhHint },
+      };
+    });
+    const directBound = boundIds.has(DIRECT_PROXY) || boundRefs.has(DIRECT_PROXY);
+    proxyOptions.push(
+      {
+        value: DIRECT_PROXY,
+        label: directBound ? "Direct (no proxy, bound)" : "Direct (no proxy)",
+        labels: {
+          zh: directBound ? "直连（不使用代理 · 已绑定）" : "直连（不使用代理）",
+          "zh-TW": directBound ? "直連（不使用代理 · 已綁定）" : "直連（不使用代理）",
+        },
+        hint: "Bypass global and provider proxies",
+        hints: { zh: "绕过全局和供应商代理，直接连接", "zh-TW": "繞過全域和供應商代理，直接連線" },
+      },
+      {
+        value: FOLLOW_PROXY,
+        label: "Follow provider / global proxy",
+        labels: { zh: "跟随供应商 / 全局代理", "zh-TW": "跟隨供應商 / 全域代理" },
+        hint: "Use the provider or global proxy configured in Magpie",
+        hints: { zh: "跟随 Magpie 当前的供应商或全局代理设置", "zh-TW": "跟隨 Magpie 目前的供應商或全域代理設定" },
+      },
+      {
+        value: CUSTOM_PROXY,
+        label: "Custom proxy URL…",
+        labels: { zh: "自定义代理地址…", "zh-TW": "自訂代理位址…" },
+        hint: "Enter an http://, https:// or socks5:// proxy URL",
+        hints: { zh: "手动输入 http://、https:// 或 socks5:// 代理地址", "zh-TW": "手動輸入 http://、https:// 或 socks5:// 代理位址" },
+      },
+    );
+    return {
+      type: "select",
+      key: "proxy",
+      message: proxies.length
+        ? `Choose a Magpie proxy for this account (${proxies.length} saved)`
+        : "Choose how this account connects (no saved Magpie proxies yet)",
+      messages: {
+        zh: proxies.length
+          ? `选择该账号绑定的 Magpie IP 代理（已读取 ${proxies.length} 个已保存代理）`
+          : "选择该账号的代理方式（Magpie 尚未保存 IP 代理）",
+        "zh-TW": proxies.length
+          ? `選擇該帳號綁定的 Magpie IP 代理（已讀取 ${proxies.length} 個已儲存代理）`
+          : "選擇該帳號的代理方式（Magpie 尚未儲存 IP 代理）",
+      },
+      options: proxyOptions,
+    };
+  }
+
+  function defaultSingleAccountName(inputs = {}) {
+    const choice = String(inputs.proxy ?? FOLLOW_PROXY).trim() || FOLLOW_PROXY;
+    if (choice.startsWith(PROXY_REF_PREFIX)) {
+      const id = choice.slice(PROXY_REF_PREFIX.length);
+      const saved = readMagpieProxies(magpieDir).proxies.find((item) => item.id === id);
+      return saved?.name || id;
+    }
+    if (choice === DIRECT_PROXY) return "Direct";
+    if (choice === CUSTOM_PROXY) {
+      try {
+        return new URL(withProxyScheme(inputs.customProxy)).host || "Custom Proxy";
+      } catch {
+        return "Custom Proxy";
+      }
+    }
+    return "Default";
+  }
+
+  function buildBatchScopePrompt() {
+    const { proxies } = readMagpieProxies(magpieDir);
+    if (proxies.length === 0) return null;
+    const nodes = proxies.filter((item) => !item.isGroup);
+    const groups = proxies.filter((item) => item.isGroup);
+    const existing = readZenFreeAccounts(magpieDir, PROVIDER);
+    const boundRefs = new Set(existing.map((item) => item.proxyRef).filter(Boolean));
+    const boundIds = new Set(existing.map((item) => item.proxyId).filter(Boolean));
+    const countMissing = (list) =>
+      list.filter((item) => !boundIds.has(item.id) && !boundRefs.has(item.ref)).length;
+    const detail = (list) => {
+      const missing = countMissing(list);
+      const names = summarizeNames(list);
+      return {
+        en: `${missing} new, ${list.length - missing} existing: ${names}`,
+        zh: `将新增 ${missing} 个、保留/同步 ${list.length - missing} 个：${names}`,
+      };
+    };
+    const scopeOptions = [];
+    if (nodes.length > 0 && groups.length > 0) {
+      const nInfo = detail(nodes);
+      const aInfo = detail(proxies);
+      scopeOptions.push(
+        {
+          value: "nodes",
+          label: `Individual proxies only (${nodes.length})`,
+          labels: { zh: `仅独立 IP 代理（${nodes.length} 个）`, "zh-TW": `僅獨立 IP 代理（${nodes.length} 個）` },
+          hint: nInfo.en,
+          hints: { zh: nInfo.zh, "zh-TW": nInfo.zh },
+        },
+        {
+          value: "all",
+          label: `All proxies including groups (${proxies.length})`,
+          labels: { zh: `全部代理含分组（${proxies.length} 个）`, "zh-TW": `全部代理含分組（${proxies.length} 個）` },
+          hint: aInfo.en,
+          hints: { zh: aInfo.zh, "zh-TW": aInfo.zh },
+        },
+        {
+          value: "nodes_with_direct",
+          label: `Individual proxies (${nodes.length}) + Direct`,
+          labels: {
+            zh: `独立 IP 代理（${nodes.length} 个）+ 1 个直连账号`,
+            "zh-TW": `獨立 IP 代理（${nodes.length} 個）+ 1 個直連帳號`,
+          },
+          hint: `${nInfo.en}; plus one direct account`,
+          hints: { zh: `${nInfo.zh}；额外生成 1 个直连账号`, "zh-TW": `${nInfo.zh}；額外產生 1 個直連帳號` },
+        },
+      );
+    } else {
+      const info = detail(proxies);
+      const kindEn = nodes.length > 0 ? "proxies" : "proxy groups";
+      const kindZh = nodes.length > 0 ? "代理" : "代理分组";
+      scopeOptions.push(
+        {
+          value: "all",
+          label: `Generate for all ${proxies.length} Magpie ${kindEn}`,
+          labels: {
+            zh: `为全部 ${proxies.length} 个 Magpie ${kindZh}生成账号`,
+            "zh-TW": `為全部 ${proxies.length} 個 Magpie ${kindZh}產生帳號`,
+          },
+          hint: info.en,
+          hints: { zh: info.zh, "zh-TW": info.zh },
+        },
+        {
+          value: "all_with_direct",
+          label: `All ${proxies.length} ${kindEn} + 1 Direct account`,
+          labels: {
+            zh: `全部 ${proxies.length} 个${kindZh} + 1 个直连账号`,
+            "zh-TW": `全部 ${proxies.length} 個${kindZh} + 1 個直連帳號`,
+          },
+          hint: `${info.en}; plus one direct account`,
+          hints: { zh: `${info.zh}；额外生成 1 个直连账号`, "zh-TW": `${info.zh}；額外產生 1 個直連帳號` },
+        },
+      );
+    }
+    return {
+      type: "select",
+      key: "scope",
+      message: `Found ${proxies.length} saved proxies in Magpie. Choose accounts to generate:`,
+      messages: {
+        zh: `检测到 Magpie 已保存 ${proxies.length} 个 IP 代理，选择批量生成范围：`,
+        "zh-TW": `偵測到 Magpie 已儲存 ${proxies.length} 個 IP 代理，選擇批次產生範圍：`,
+      },
+      options: scopeOptions,
+    };
+  }
+
+  const singleProxyPromptStatic = [
+    {
+      type: "select",
+      key: "proxy",
+      message: "Choose proxy binding",
+      options: [
+        { value: FOLLOW_PROXY, label: "Follow provider / global proxy" },
+        { value: DIRECT_PROXY, label: "Direct (no proxy)" },
+        { value: CUSTOM_PROXY, label: "Custom proxy URL" },
+      ],
+    },
+    {
+      type: "text",
+      key: "customProxy",
+      message: "Proxy URL",
+      placeholder: "http://127.0.0.1:7890",
+      condition: (inputs) => inputs?.proxy === CUSTOM_PROXY,
+      validate: validateProxyAddress,
+    },
+    {
+      type: "text",
+      key: "name",
+      message: "Account name (optional)",
+      placeholder: "Leave blank to name after the proxy",
+      required: false,
+    },
+  ];
+
+  const batchScopePromptStatic = [
+    {
+      type: "select",
+      key: "scope",
+      message: "Generate accounts from Magpie proxy list",
+      options: [
+        { value: "all", label: "All saved proxies" },
+        { value: "nodes", label: "Individual proxies only" },
+        { value: "all_with_direct", label: "All saved proxies + Direct" },
+        { value: "nodes_with_direct", label: "Individual proxies + Direct" },
+      ],
+    },
+  ];
+  let known = buildModels(
+    Object.keys(bootstrapProvider.models),
+    bootstrapProvider,
+    bootstrapProtocols,
+    baseURL,
+  );
+  let metadata = bootstrapProvider;
+  let protocols = { ...bootstrapProtocols };
+  let listed = false;
+  let listedAt = 0;
+  // OpenCode's latest version, asked of its updater when the base is
+  // Zen's own (or a versionURL is given), never from a test's fixture.
+  const versionURL =
+    options.versionURL ?? (options.baseURL === undefined ? VERSION_URL : undefined);
+  let version = OPENCODE_VERSION;
+  let versionAt = -Infinity;
+  let versionAsk;
+  async function currentVersion() {
+    if (!versionURL || Date.now() - versionAt < VERSION_EVERY) return version;
+    versionAsk ??= latestVersion(versionURL, version).then((found) => {
+      if (found) version = found;
+      versionAt = Date.now();
+      versionAsk = undefined;
+      return version;
+    });
+    return versionAsk;
+  }
+
+  async function discover(signal) {
+    const headers = {
+      authorization: "Bearer public",
+      "user-agent": userAgent(await currentVersion()),
+      "x-opencode-client": "cli",
+    };
+    const [listing, catalog, docs] = await Promise.allSettled([
+      readRemote(`${baseURL}/models`, true, headers, signal),
+      readRemote(catalogURL, true, undefined, signal),
+      readRemote(docsURL, false, undefined, signal),
+    ]);
+    signal?.throwIfAborted();
+    let partial = false;
+    if (catalog.status === "fulfilled" && catalog.value?.opencode?.models) {
+      metadata = catalog.value.opencode;
+    } else {
+      partial = true;
+    }
+    if (docs.status === "fulfilled" && Object.keys(parseProtocolDocs(docs.value)).length) {
+      protocols = { ...bootstrapProtocols, ...parseProtocolDocs(docs.value) };
+    } else {
+      partial = true;
+    }
+    if (listing.status !== "fulfilled" || !Array.isArray(listing.value?.data)) {
+      // Zen's list unread: the last one is kept, less what the catalog
+      // just read says OpenCode retired. Before Zen's list is first read
+      // the last one is the offline snapshot, and a model retired since it
+      // was written was offered and then answered 404 the moment it was
+      // asked, as the request below finds it in no list (plugins#1883).
+      if (catalog.status === "fulfilled" && catalog.value?.opencode?.models) {
+        known = Object.fromEntries(
+          Object.entries(known).filter(([id]) => {
+            const model = metadata.models?.[id];
+            return !model || !isRetired(model);
+          }),
+        );
+      }
+      const fallback = { ...known };
+      fallback[Symbol.for("magpie.fellBack")] = true;
+      return fallback;
+    }
+    const ids = listing.value.data.map((item) => item.id);
+    const discovered = buildModels(ids, metadata, protocols, baseURL);
+    if (partial) {
+      // Preserve previously verified models only while they remain in the live catalog.
+      for (const id of ids) {
+        if (!discovered[id] && !metadata.models?.[id] && !protocols[id] && known[id]) {
+          discovered[id] = known[id];
+        }
+      }
+      // Not said as fallen back: Zen's own list was read, and what it
+      // lists is what is offered. Said so, magpie kept the last list read
+      // in full instead, and a user who can't reach the catalog or the
+      // docs (GitHub's raw host, from mainland China) never saw a model
+      // Zen made free since (yetone/magpie#2385).
+    }
+    known = discovered;
+    listed = true;
+    listedAt = Date.now();
+    return discovered;
+  }
+
+  return {
+    async config(cfg) {
+      cfg.provider ??= {};
+      cfg.provider[PROVIDER] ??= {
+        name: "OpenCode Zen Free",
+        npm: SDK.chat,
+        api: baseURL,
+        models: configModels(known),
+      };
+    },
+    auth: {
+      provider: PROVIDER,
+      icon: "https://opencode.ai/favicon-v3.ico",
+      maxConcurrency: 2,
+      same: sameZenFreeAccount,
+      methods: [
+        {
+          type: "api",
+          keyless: true,
+          label: "Add account with a selected proxy",
+          labels: {
+            zh: "选择代理新增账号（支持 Magpie 代理 / 直连 / 自定义）",
+            "zh-TW": "選擇代理新增帳號（支援 Magpie 代理 / 直連 / 自訂）",
+          },
+          placeholder: "public",
+          prompts: singleProxyPromptStatic,
+          async ask(inputs = {}) {
+            if (!inputs?.proxy) return buildSingleProxyPrompt();
+            if (inputs.proxy === CUSTOM_PROXY && !inputs.customProxy) {
+              return {
+                type: "text",
+                key: "customProxy",
+                message: "Enter proxy URL (http://, https:// or socks5://)",
+                messages: {
+                  zh: "输入自定义代理地址（支持 http://、https://、socks5://）",
+                  "zh-TW": "輸入自訂代理位址（支援 http://、https://、socks5://）",
+                },
+                placeholder: "http://127.0.0.1:7890",
+              };
+            }
+            if (!("name" in inputs)) {
+              const fallbackName = defaultSingleAccountName(inputs);
+              return {
+                type: "text",
+                key: "name",
+                message: `Account name (leave empty for "${fallbackName}")`,
+                messages: {
+                  zh: `账号名称（留空默认使用「${fallbackName}」）`,
+                  "zh-TW": `帳號名稱（留空預設使用「${fallbackName}」）`,
+                },
+                placeholder: fallbackName,
+              };
+            }
+            return null;
+          },
+          async authorize(inputs = {}) {
+            const hasInputs =
+              Boolean(inputs?.proxy) || Boolean(inputs?.customProxy) || Boolean(inputs?.name);
+            if (!hasInputs) {
+              return { type: "success", key: "public" };
+            }
+            const choice = String(inputs.proxy ?? FOLLOW_PROXY).trim() || FOLLOW_PROXY;
+            let proxyId = "";
+            let bindingProxyRef = "";
+            let storedProxyRef = "";
+            let proxyName = "";
+            let fallbackName = "Default";
+
+            if (choice === CUSTOM_PROXY) {
+              let normalized;
+              try {
+                normalized = normalizeCustomProxyUrl(inputs.customProxy);
+              } catch (error) {
+                return { type: "failed", error: error.message };
+              }
+              bindingProxyRef = normalized;
+              storedProxyRef = sanitizeProxyUrl(normalized);
+              proxyName = new URL(normalized).host || storedProxyRef;
+              fallbackName = proxyName;
+            } else if (choice === DIRECT_PROXY) {
+              proxyId = DIRECT_PROXY;
+              bindingProxyRef = DIRECT_PROXY;
+              storedProxyRef = DIRECT_PROXY;
+              proxyName = "Direct";
+              fallbackName = "Direct";
+            } else if (choice.startsWith(PROXY_REF_PREFIX)) {
+              const id = choice.slice(PROXY_REF_PREFIX.length).trim();
+              const saved = readMagpieProxies(magpieDir).proxies.find((item) => item.id === id);
+              if (!saved) {
+                return {
+                  type: "failed",
+                  error: `Magpie 中未找到 ID 为 ${id} 的已保存代理，请重新打开列表选择。`,
+                };
+              }
+              proxyId = saved.id;
+              bindingProxyRef = saved.ref;
+              storedProxyRef = saved.ref;
+              proxyName = saved.name;
+              fallbackName = saved.name;
+            } else if (choice !== FOLLOW_PROXY) {
+              let normalized;
+              try {
+                normalized = normalizeCustomProxyUrl(choice);
+              } catch (error) {
+                return { type: "failed", error: error.message };
+              }
+              bindingProxyRef = normalized;
+              storedProxyRef = sanitizeProxyUrl(normalized);
+              proxyName = new URL(normalized).host || storedProxyRef;
+              fallbackName = proxyName;
+            }
+
+            const existing = readZenFreeAccounts(magpieDir, PROVIDER);
+            const usedLowerNames = new Set(existing.map((item) => item.lowerName).filter(Boolean));
+            const typedName = sanitizeAccountLabel(inputs.name);
+            const accountName = typedName || allocateAccountName(fallbackName, usedLowerNames);
+
+            if (magpieDir) {
+              bindAccountProxies(magpieDir, [{ accountName, proxyRef: bindingProxyRef }], PROVIDER);
+            }
+            const account = buildAccountAuth({
+              accountName,
+              proxyId,
+              proxyRef: storedProxyRef,
+              proxyName,
+              source: "manual",
+            });
+            return { type: "success", key: "public", metadata: account.metadata };
+          },
+        },
+        {
+          type: "api",
+          keyless: true,
+          label: "Batch generate accounts from Magpie proxy list",
+          labels: {
+            zh: "根据 Magpie 代理列表一键批量生成账号",
+            "zh-TW": "根據 Magpie 代理清單一鍵批次產生帳號",
+          },
+          placeholder: "public",
+          prompts: batchScopePromptStatic,
+          async ask(inputs = {}) {
+            if (!inputs?.scope) return buildBatchScopePrompt();
+            return null;
+          },
+          async authorize(inputs = {}) {
+            const currentSlot =
+              typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+            const synced = await syncProxyAccounts({
+              magpieDir,
+              client: _input?.client,
+              isMagpieHost,
+              currentSlot,
+              scope: inputs?.scope || "all",
+              returnPrimary: true,
+              pluginProviderId: PROVIDER,
+            });
+            if (!synced.ok) return { type: "failed", error: synced.error };
+            return { type: "success", key: "public", metadata: synced.primary.auth.metadata };
+          },
+        },
+      ],
+      async loader(getAuth) {
+        const auth = await getAuth();
+        if (!auth) return {};
+        requirePublic(auth);
+        return {
+          baseURL,
+          apiKey: "public",
+          async fetch(input, init) {
+            const currentAuth = await getAuth();
+            requirePublic(currentAuth);
+            const request = new Request(input, init);
+            const protocol = Object.keys(PATHS).find(
+              (key) =>
+                request.url === `${baseURL}${PATHS[key]}` ||
+                (baseURL === DEFAULT_BASE && request.url === `${LEGACY_BASE}${PATHS[key]}`),
+            );
+            if (!protocol || request.method !== "POST")
+              throw new Error("Unsupported Zen endpoint or method");
+            request.signal.throwIfAborted();
+            const body = await request.json();
+            if (!body || typeof body !== "object" || Array.isArray(body))
+              throw new Error("Expected a JSON request object");
+            if (
+              !Object.hasOwn(known, body.model) &&
+              (!listed || Date.now() - listedAt >= RELIST_AFTER)
+            ) {
+              await discover(request.signal);
+            }
+            const model = Object.hasOwn(known, body.model) ? known[body.model] : undefined;
+            if (!model) {
+              // Zen no longer gives it free, or never did: said as a model
+              // not served, so the caller sets this model aside and not the
+              // account, whose other free models are still served.
+              const free = Object.keys(known).sort().join(", ");
+              const name = typeof body.model === "string" ? body.model : "";
+              return new Response(
+                JSON.stringify({
+                  type: "error",
+                  error: {
+                    type: "not_found_error",
+                    message: `Model ${name} is not available as an OpenCode Zen free model now. Free models: ${free || "none"}.`,
+                  },
+                }),
+                { status: 404, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (model.api.npm !== SDK[protocol]) {
+              throw new Error(
+                "Model is not an available free model for this protocol. Refresh the model list.",
+              );
+            }
+            const streaming = body.stream === true;
+            body.stream = true;
+            const toolPolicy = normalizeTools(body, protocol);
+            addEnvironment(body, protocol);
+            if (protocol === "chat")
+              body.stream_options = { ...body.stream_options, include_usage: true };
+            // Only what OpenCode 2.2.5 itself sends to its gateway, in its
+            // order, so a caller's own headers (an agent's User-Agent,
+            // x-stainless-*, ...) never mark the request as not OpenCode's.
+            // Accept is fetch's own */*, after Connection, as OpenCode's is.
+            const given = request.headers;
+            const session = sessionID(given, body, authAccountScope(currentAuth));
+            const project = _input?.project;
+            const directory = statedDirectory(body, protocol) ?? homedir();
+            const trace = traceHeaders(session);
+            const headers = new Headers();
+            if (protocol !== "anthropic") headers.set("authorization", "Bearer public");
+            headers.set("content-type", "application/json");
+            headers.set("user-agent", userAgent(await currentVersion()));
+            headers.set("b3", trace.b3);
+            headers.set("traceparent", trace.traceparent);
+            headers.set("x-opencode-client", "cli");
+            headers.set(
+              "x-opencode-project",
+              given.get("x-opencode-project") ||
+                (project?.vcs === "git" && project.id ? project.id : projectID(directory)),
+            );
+            headers.set("x-opencode-session", session);
+            headers.set("x-opencode-session-id", session);
+            headers.set("x-session-affinity", session);
+            headers.set("x-session-id", session);
+            if (protocol === "anthropic") {
+              headers.set("x-api-key", "public");
+              headers.set("anthropic-version", given.get("anthropic-version") || "2023-06-01");
+              if (given.get("anthropic-beta")) headers.set("anthropic-beta", given.get("anthropic-beta"));
+            }
+            const upstream = baseURL === DEFAULT_BASE ? OPENCODE_BASE[protocol] : baseURL;
+            const response = await fetch(`${upstream}${PATHS[protocol]}`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(body),
+              signal: request.signal,
+              redirect: "error",
+            });
+            const guarded = await guardToolResponse(await limitSaid(response), protocol, toolPolicy, {
+              endCutShort: streaming,
+            });
+            return streaming ? guarded : collapseResponse(guarded, protocol);
+          },
+        };
+      },
+      async usage(getAuth) {
+        const auth = typeof getAuth === "function" ? await getAuth() : undefined;
+        const proxyLabel = describeAccountProxy(magpieDir, auth, PROVIDER);
+        return {
+          plan: proxyLabel ? `OpenCode Zen Free · ${proxyLabel}` : "OpenCode Zen Free",
+          windows: [],
+          ...(hasCardActions
+            ? {
+                actions: [
+                  {
+                    id: "sync-proxies",
+                    label: "Sync Magpie proxies",
+                    labels: {
+                      zh: "同步 Magpie 代理账号",
+                      "zh-TW": "同步 Magpie 代理帳號",
+                    },
+                  },
+                ],
+              }
+            : {}),
+        };
+      },
+      async action(_getAuth, _provider, { id } = {}) {
+        if (id !== "sync-proxies") throw new Error(`Unknown action: ${id}`);
+        const currentSlot =
+          typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
+        const synced = await syncProxyAccounts({
+          magpieDir,
+          client: _input?.client,
+          isMagpieHost,
+          currentSlot,
+          scope: "all",
+          returnPrimary: false,
+          pluginProviderId: PROVIDER,
+        });
+        if (!synced.ok) throw new Error(synced.error);
+        const en =
+          synced.added > 0
+            ? `Added ${synced.added} proxy account(s); ${synced.total} total bound.`
+            : `All ${synced.total} Magpie proxy account(s) are already synced.`;
+        const zh =
+          synced.added > 0
+            ? `已新增 ${synced.added} 个代理账号，共 ${synced.total} 个代理已绑定。`
+            : `全部 ${synced.total} 个 Magpie 代理账号均已同步绑定。`;
+        const zhTW =
+          synced.added > 0
+            ? `已新增 ${synced.added} 個代理帳號，共 ${synced.total} 個代理已綁定。`
+            : `全部 ${synced.total} 個 Magpie 代理帳號均已同步綁定。`;
+        return { message: en, messages: { zh, "zh-TW": zhTW } };
+      },
+    },
+    provider: {
+      id: PROVIDER,
+      async models(provider, { auth } = {}) {
+        if (!auth) return provider.models;
+        requirePublic(auth);
+        return discover();
+      },
+    },
+    async "chat.headers"(input, output) {
+      if (![PROVIDER, `${PROVIDER}-plugin`].includes(input.model?.providerID) || !input.sessionID)
+        return;
+      output.headers["x-session-id"] = input.sessionID;
+      output.headers["x-opencode-session"] = input.sessionID;
+      output.headers["x-session-affinity"] = input.sessionID;
+    },
+  };
+}
+
+export default { id: PROVIDER, server };

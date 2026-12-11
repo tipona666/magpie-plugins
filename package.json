@@ -1,0 +1,34 @@
+{
+  "name": "@tipona666/opencode-zen-free-auth",
+  "version": "0.2.0",
+  "description": "OpenCode Zen free models with multi-account support and Magpie IP proxy binding",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "provider.mjs",
+    "magpie-proxies.mjs",
+    "models.mjs",
+    "stream.mjs",
+    "tool-response.mjs",
+    "README.md",
+    "UPSTREAM.md",
+    "LICENSE"
+  ],
+  "keywords": ["opencode", "opencode-plugin", "zen", "free", "magpie", "multi-account", "proxy"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/tipona666/plugins", "directory": "packages/zen-free" },
+  "upstream": {
+    "repository": "https://github.com/magpie-community/plugins",
+    "directory": "packages/zen-free",
+    "package": "@magpie-community/opencode-zen-free-auth",
+    "version": "0.1.35",
+    "commit": "b2116249fa2b843a919626d4f7477f96e194b24f",
+    "syncedAt": "2026-12-11"
+  },
+  "scripts": { "test": "bun test" },
+  "magpie": { "icon": "https://opencode.ai/favicon-v3.ico", "maxConcurrency": 2 }
+}
