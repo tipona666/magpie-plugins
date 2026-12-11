@@ -2290,11 +2290,14 @@ async function server(_input, options = {}) {
           return { message: en, messages: { zh, "zh-TW": zhTW } };
         }
         if (id === "rotate-clash") {
+          const currentSlot =
+            typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
           const res = await rotateClashSubscriptions({
             magpieDir,
             subscriptionId: auth?.metadata?.clashSubId || "",
             client: _input?.client,
             isMagpieHost,
+            currentSlot,
             pluginProviderId: PROVIDER,
           });
           if (!res.ok) throw new Error(res.error);
@@ -2314,12 +2317,15 @@ async function server(_input, options = {}) {
           };
         }
         if (id === "refresh-clash") {
+          const currentSlot =
+            typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "";
           const res = await refreshClashSubscriptions({
             magpieDir,
             subscriptionId: auth?.metadata?.clashSubId || "",
             baseURL,
             client: _input?.client,
             isMagpieHost,
+            currentSlot,
             pluginProviderId: PROVIDER,
             signal,
             probeTimeoutMs,
@@ -2333,7 +2339,7 @@ async function server(_input, options = {}) {
           const summary = res.details
             .map((d) =>
               d.ok
-                ? `${d.name}(可用 ${d.healthyCount}/${d.probedCount}，活跃 ${d.activeSlots} 槽位)`
+                ? `${d.name}(可用 ${d.healthyCount}/${d.probedCount}，活跃 ${d.activeSlots} 槽位${d.removed > 0 ? `，已裁剪 ${d.removed} 个多余槽位` : ""})`
                 : `${d.name}(失败: ${d.error})`,
             )
             .join("；");
