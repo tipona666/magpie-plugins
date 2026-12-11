@@ -36,6 +36,8 @@ function makeFakeHost(magpieDir, initialAuth = {}) {
     writeFileSync(authPath, `${JSON.stringify(authStore, null, 2)}\n`, "utf8");
   }
   const setCalls = [];
+  const removeCalls = [];
+  const toasts = [];
   const input = {
     directory: magpieDir,
     magpie: {
@@ -49,12 +51,24 @@ function makeFakeHost(magpieDir, initialAuth = {}) {
           authStore = { ...authStore, [id]: body };
           writeFileSync(authPath, `${JSON.stringify(authStore, null, 2)}\n`, "utf8");
         },
+        remove: async ({ path: { id } }) => {
+          removeCalls.push(id);
+          delete authStore[id];
+          writeFileSync(authPath, `${JSON.stringify(authStore, null, 2)}\n`, "utf8");
+        },
+      },
+      tui: {
+        showToast: async (opts) => {
+          toasts.push(opts?.body ?? opts);
+        },
       },
     },
   };
   return {
     input,
     setCalls,
+    removeCalls,
+    toasts,
     readAuth: () => JSON.parse(readFileSync(authPath, "utf8")),
     savePrimary: (slotKey, res) => {
       authStore = {
@@ -482,15 +496,15 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(accounts1.length, 2);
   assert.deepEqual(
     accounts1.map((a) => a.accountName).sort(),
-    ["住宅订阅A #01", "住宅订阅A #02"],
+    ["[住宅订阅A] #01", "[住宅订阅A] #02"],
   );
 
   const initialBindings = { ...readAccountProxies(dir).accountProxies };
-  const initialPair = [initialBindings["住宅订阅a #01"], initialBindings["住宅订阅a #02"]];
+  const initialPair = [initialBindings["[住宅订阅a] #01"], initialBindings["[住宅订阅a] #02"]];
   assert.ok(initialPair[0] && initialPair[1]);
   assert.notEqual(initialPair[0], initialPair[1]);
 
-  // Usage card shows expiry (`until`), traffic window, balance, node name + latency, and Clash actions
+  // Usage card shows expiry (`until`), traffic window, balance, node name + latency, and subscription-scoped actions (including confirm delete)
   const usage1 = await hooks.auth.usage(async () => accounts1[0].auth);
   assert.equal(usage1.until, new Date(futureExpire * 1000).toISOString());
   assert.match(usage1.plan, /住宅订阅A/);
@@ -501,8 +515,9 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(usage1.windows[0].used, 30);
   assert.deepEqual(
     usage1.actions.map((a) => a.id),
-    ["sync-proxies", "rotate-clash", "refresh-clash"],
+    ["rotate-clash", "refresh-clash", "remove-clash", "sync-proxies"],
   );
+  assert.match(usage1.actions[2].confirms.zh, /住宅订阅A/);
 
   // Click card action "rotate-clash" -> SAME 2 fixed accounts, NEW pair of healthy proxies in place!
   const rotAction = await hooks.auth.action(async () => accounts1[0].auth, {}, { id: "rotate-clash" });
@@ -510,7 +525,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   const accountsAfterRot = readZenFreeAccounts(dir);
   assert.equal(accountsAfterRot.length, 2, "rotation must update fixed slots in place, never create duplicates");
   const rotatedBindings = readAccountProxies(dir).accountProxies;
-  const rotatedPair = [rotatedBindings["住宅订阅a #01"], rotatedBindings["住宅订阅a #02"]];
+  const rotatedPair = [rotatedBindings["[住宅订阅a] #01"], rotatedBindings["[住宅订阅a] #02"]];
   assert.notEqual(rotatedPair[0], initialPair[0], "slot #01 should rotate to a different node");
   assert.notEqual(rotatedPair[1], initialPair[1], "slot #02 should rotate to a different node");
   assert.ok(!initialPair.includes(rotatedPair[0]) && !initialPair.includes(rotatedPair[1]));
@@ -539,7 +554,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(maintRot.rotated, 1);
   assert.equal(maintRot.refreshed, 0);
   const bindingsAfterSchedRot = readAccountProxies(dir).accountProxies;
-  assert.equal(bindingsAfterSchedRot["住宅订阅a #01"], initialPair[0]);
+  assert.equal(bindingsAfterSchedRot["[住宅订阅a] #01"], initialPair[0]);
 
   // Periodic maintenance: when refreshEveryMin (360m) elapsed -> re-fetches subscription & probes
   subVersion = 2;
@@ -569,4 +584,86 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.match(expiredUsage.plan, /订阅已到期/);
   assert.match(expiredUsage.error, /已于/);
   assert.equal(expiredUsage.balance, "已到期");
+
+  // Method 5 (Subscription Group Manager): list both subscriptions, grow/shrink/rename Sub A, and delete via card action + Method 5
+  const manage = hooks.auth.methods[4];
+  const subPicker = await manage.ask({});
+  assert.equal(subPicker.key, "subId");
+  assert.equal(subPicker.options.length, 2);
+  assert.match(subPicker.options[0].labels.zh, /\[住宅订阅A\]/);
+  assert.match(subPicker.options[1].labels.zh, /\[过期测试\]（已到期/);
+
+  const opPicker = await manage.ask({ subId: subRecord.id });
+  assert.equal(opPicker.key, "operation");
+  assert.deepEqual(
+    opPicker.options.map((o) => o.value),
+    ["edit", "rotate", "refresh", "delete"],
+  );
+
+  // Grow Sub A from 2 -> 4 slots AND rename to "主力池"
+  const growRes = await manage.authorize({
+    subId: subRecord.id,
+    operation: "edit",
+    name: "主力池",
+    slotCount: "4",
+    filter: "",
+    rotateEveryMin: "45",
+  });
+  assert.equal(growRes.type, "success");
+  host.savePrimary("opencode-zen-free#grow", growRes);
+  const subAAccountsGrown = readZenFreeAccounts(dir).filter(
+    (a) => a.auth.metadata?.clashSubId === subRecord.id,
+  );
+  assert.equal(subAAccountsGrown.length, 4);
+  assert.deepEqual(
+    subAAccountsGrown.map((a) => a.accountName).sort(),
+    ["[主力池] #01", "[主力池] #02", "[主力池] #03", "[主力池] #04"],
+  );
+  const proxiesAfterRename = readAccountProxies(dir).accountProxies;
+  assert.equal(proxiesAfterRename["[住宅订阅a] #01"], undefined, "old renamed account proxy must be unbound");
+  assert.ok(proxiesAfterRename["[主力池] #01"] && proxiesAfterRename["[主力池] #04"]);
+
+  // Shrink Sub A from 4 -> 2 slots -> slots #03 & #04 must be removed from plugin-auth.json & providers.json!
+  const shrinkRes = await manage.authorize({
+    subId: subRecord.id,
+    operation: "edit",
+    name: "",
+    slotCount: "2",
+    filter: "",
+    rotateEveryMin: "",
+  });
+  assert.equal(shrinkRes.type, "success");
+  const subAAccountsShrunk = readZenFreeAccounts(dir).filter(
+    (a) => a.auth.metadata?.clashSubId === subRecord.id,
+  );
+  assert.equal(subAAccountsShrunk.length, 2, "shrinking slotCount must prune excess slot accounts");
+  const proxiesAfterShrink = readAccountProxies(dir).accountProxies;
+  assert.equal(proxiesAfterShrink["[主力池] #03"], undefined);
+  assert.equal(proxiesAfterShrink["[主力池] #04"], undefined);
+  assert.ok(proxiesAfterShrink["[主力池] #01"] && proxiesAfterShrink["[主力池] #02"]);
+
+  // Delete Sub A completely via card action "remove-clash" -> Sub A accounts gone, Sub B untouched!
+  const delAction = await hooks.auth.action(
+    async () => subAAccountsShrunk[0].auth,
+    {},
+    { id: "remove-clash" },
+  );
+  assert.match(delAction.messages.zh, /已删除 Clash 订阅「主力池」及其全部 2 个槽位账号/);
+  assert.equal(
+    readZenFreeAccounts(dir).filter((a) => a.auth.metadata?.clashSubId === subRecord.id).length,
+    0,
+  );
+  assert.equal(readAccountProxies(dir).accountProxies["[主力池] #01"], undefined);
+  assert.equal(readClashSubscriptions(dir).length, 1);
+
+  // Delete remaining Sub B via Method 5 -> returns non-success (no ghost account) + emits success toast!
+  const subBId = readClashSubscriptions(dir)[0].id;
+  const delMethodRes = await manage.authorize({ subId: subBId, operation: "delete" });
+  assert.equal(delMethodRes.type, "failed");
+  assert.match(delMethodRes.error, /已删除 Clash 订阅「过期测试」/);
+  assert.equal(host.toasts.length, 1);
+  assert.equal(host.toasts[0].variant, "success");
+  assert.equal(readClashSubscriptions(dir).length, 0);
+  assert.equal(readZenFreeAccounts(dir).length, 0);
+  assert.deepEqual(readAccountProxies(dir).accountProxies, {});
 });
