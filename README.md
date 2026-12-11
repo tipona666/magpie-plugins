@@ -8,7 +8,7 @@
 
 | 插件目录 | Provider ID | 二开增强内容 | 上游仓库 | Magpie 安装命令 |
 | --- | --- | --- | --- | --- |
-| [`zen-free`](packages/zen-free) | `opencode-zen-free` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、卡片实时显示代理及一键同步、多账号会话隔离 | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free` |
+| [`zen-free`](packages/zen-free) | `opencode-zen-free` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、多账号共享模型发现防超时、卡片实时显示代理及一键同步、多账号会话隔离 | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free` |
 
 ## 安装方式（`pkg-<名称>` 分支直装）
 
@@ -21,7 +21,8 @@ Magpie 通过 `github:<owner>/<repo>[#ref]` 安装插件时，需要分支根目
   magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free
   magpie plugin login opencode-zen-free
   ```
-- 或在 Magpie 桌面端：**插件（Plugins）→ 添加插件** → 输入 `github:tipona666/magpie-plugins#pkg-zen-free`。
+- 或在 Magpie 桌面端：**插件（Plugins）→ 发现（Discover）**（保持右上角搜索框为空），滚动到页面最底部 **「已有想装的？」** 输入框，粘贴 `github:tipona666/magpie-plugins#pkg-zen-free` 点击安装。
+- 后续升级到新版本：在桌面端 **插件 → 已安装** 点击更新，或在终端执行 `magpie plugin update`。
 
 > 提示：如果你之前安装过社区单账号版 `@magpie-community/opencode-zen-free-auth`，建议先在 Magpie 中禁用或卸载它，或在偏好设置中选择 `@tipona666/opencode-zen-free-auth` 作为 `opencode-zen-free` 的服务插件。
 

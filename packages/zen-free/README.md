@@ -11,13 +11,30 @@
 1. **多账号池与会话隔离**
    - 移除上游的 `auth.single: true` 限制，支持在 Magpie 中维护多个 `opencode-zen-free` 账号，配合 Magpie 的轮询/负载均衡、单账号并发（默认 `maxConcurrency: 2`）与 429 自动故障转移，突破单 IP 频控。
    - 按账号作用域隔离生成的 `x-opencode-session` 与链路追踪头（`b3` / `traceparent`），防止一个 IP 触发 429 后故障转移到下一个 IP 时复用被限流的会话 ID。
-2. **Magpie IP 代理绑定（两种添加方式）**
-   - **选择代理新增账号**：动态读取 Magpie `settings.json` 中已保存的代理列表（支持 HTTP/HTTPS/SOCKS5/SSH 与代理分组），同时支持「直连（direct）」「跟随供应商 / 全局代理」「自定义代理地址」，支持自定义或按代理名自动命名，并自动写入 Magpie 的 `providers.json`（`accountProxies`）。
-   - **按 Magpie 代理列表一键批量生成账号**：读取 `settings.json` 中保存的代理列表，按所选范围（全部代理 / 仅独立代理 / 额外附带 1 个直连账号）一次性生成对应账号并绑定 `@<proxyId>`。支持幂等重复执行：后续在 Magpie 新增代理后可再次同步补齐，且不会覆盖你在 Magpie 界面中手动改过的代理绑定。
-3. **实时代理展示与卡片一键同步**
-   - 每个账号行实时显示当前在 Magpie 中生效的代理名称（如 `OpenCode Zen Free · US-1` / `直连`）。
-   - 在卡片上提供 **同步 Magpie 代理账号**（`sync-proxies`）快捷按钮，后续新增代理后可一键补齐账号。
-   - 严格保护凭据安全：代理密码与 SSH 私钥绝不写入 `plugin-auth.json` 或提示文案，由 Magpie 原生按 `@<proxyId>` 解析。
+2. **多账号共享模型发现优化（解决 20+ 代理账号并发超时）**
+   - Zen Free 的模型列表为公开目录、所有账号一致。当 Magpie 并发查询 20+ 个代理账号时，插件会自动协调为一次共享探测（错峰并发探测 + 跨健康代理自动故障转移 + 记忆上次健康代理优先直通 + 60 秒共享缓存），不再为每个账号各自拉取 3 个接口（避免并发下载约 6.9 MB 的 `models.dev/api.json` 导致慢代理集体 `context deadline exceeded`）。
+   - 坏代理毫秒级中断并切换下一节点；正常节点拿到 `/models` 后对辅助元数据设有短宽限期与缓存；即使全部代理失联也有硬时间预算（`8.5s`）安全回退到离线列表，远低于 Magpie 的 15 秒超时线。
+3. **Magpie IP 代理绑定 + 外部文件/文本直接导入（三种添加方式 + 原生文件导入）**
+   - **方式 1：选择代理新增账号**：动态读取 Magpie `settings.json` 中已保存的代理列表（支持 HTTP/HTTPS/SOCKS5/SSH 与代理分组），同时支持「直连（direct）」「跟随供应商 / 全局代理」「自定义代理地址」，支持自定义或按代理名自动命名，并自动写入 Magpie 的 `providers.json`（`accountProxies`）。
+   - **方式 2：按 Magpie 代理列表一键批量生成账号**：读取 `settings.json` 中保存的代理列表，按所选范围（全部代理 / 仅独立代理 / 额外附带 1 个直连账号）一次性生成对应账号并绑定 `@<proxyId>`。支持幂等重复执行，不会覆盖你在 Magpie 界面中手动改过的代理绑定。
+   - **方式 3：从外部文件或文本批量导入代理（不写入 Magpie 全局代理）**：无需在 Magpie「设置 → 代理」中全局配置，直接输入本地代理文件路径（支持 `~/`、`.txt`/`.json`/`.csv`）或粘贴代理字符串，自动为每条代理创建账号并直接绑定到 `providers.json` 的 `accountProxies`，完全不修改 `settings.json` 的全局代理列表。
+   - **Magpie 原生「从文件导入账号…」与 CLI 导入**：实现了 `auth.import`，可直接在 Magpie 桌面端/Web 端账号菜单点击「从文件导入账号…」（支持选 `.txt`/`.json` 文件或多行文本框粘贴），或使用命令 `magpie accounts import opencode-zen-free <代理文件> --yes`。
+4. **实时代理展示、卡片一键同步与凭据安全**
+   - 每个账号行实时显示当前在 Magpie 中生效的代理名称或脱敏后的代理地址（如 `OpenCode Zen Free · US-1` / `直连` / `http://1.2.3.4:8080`）。
+   - 在卡片上提供 **同步 Magpie 代理账号**（`sync-proxies`）快捷按钮，后续新增全局代理后可一键补齐账号。
+   - 严格保护凭据安全：代理用户名/密码与 SSH 私钥绝不写入 `plugin-auth.json`、卡片展示或错误提示；外部导入的完整代理地址仅以 `0600` 权限写入 Magpie 的 `providers.json`（`accountProxies`），并按完整代理 URL 的 SHA-256 指纹去重（同一 `host:port` 但不同粘性会话用户名的住宅代理也会正确识别为独立账号）。
+
+### 外部导入支持的代理格式
+
+支持以下任意格式混排（空行及 `#`、`//` 开头注释自动忽略，支持重复导入幂等去重）：
+
+- 标准 URL：`http://1.2.3.4:8080`、`https://user:pass@1.2.3.4:8443`、`socks5://user:pass@1.2.3.4:1080`、`socks5h://...`、`direct`
+- 带自定义账号名：`美国节点1=http://user:pass@1.2.3.4:8080`、`美国节点1|http://...`、`美国节点1\thttp://...`、`美国节点1,http://...`（自动跳过 CSV 表头）、`美国节点1 http://...`、`http://1.2.3.4:8080#美国节点1`、`http://1.2.3.4:8080 # 美国节点1`
+- 常见四段简写：`1.2.3.4:8080`、`1.2.3.4:8080:user:pass`、`socks5://1.2.3.4:1080:user:pass`（密码含 `=` 等特殊字符自动转义）
+- 单行多条：逗号 `,`、分号 `;` 或空格分隔的多个代理地址
+- JSON：字符串数组 `["http://..."]`、对象数组 `[{"name":"US-1","url":"http://...","user":"u","pass":"p"}]`（也支持 `host`+`port`+`protocol`）或 `{"proxies":[...]}`
+
+> 注：`ssh://` 代理与代理分组需依赖 Magpie 本地配置，请通过「设置 → 代理」添加后使用方式 1 或方式 2 绑定。
 
 ## 在 Magpie 中安装使用
 
@@ -27,17 +44,23 @@
 # 从 GitHub 直接安装
 magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free
 
-# 交互式添加账号（单选代理或按代理列表批量生成）
+# 交互式添加账号（单选代理 / 按 Magpie 代理批量生成 / 从外部文件或文本导入）
 magpie plugin login opencode-zen-free
+
+# 或直接使用 Magpie 原生命令从外部代理文件批量导入（不修改全局代理）
+magpie accounts import opencode-zen-free ~/proxies.txt --yes
 ```
 
 或在 Magpie 桌面端操作：
-1. 在 **设置（Settings）→ 代理（Proxies）** 中添加你的 IP 代理。
-2. 在 **插件（Plugins）→ 添加插件** 中输入 `github:tipona666/magpie-plugins#pkg-zen-free` 安装。
+1. 在 **插件（Plugins）→ 发现（Discover）**（保持搜索框为空）滚动到底部 **「已有想装的？」**，输入 `github:tipona666/magpie-plugins#pkg-zen-free` 安装。
+2. 如需绑定全局代理，先在 **设置（Settings）→ 代理（Proxies）** 中添加 IP 代理；如不想写入全局代理，可直接跳过此步。
 3. 在 **供应商（Providers）→ 添加 / 添加另一个账号** 中选择 `OpenCode Zen Free`：
-   - 选择 **选择代理新增账号**：挑选单个 Magpie 代理 / 直连 / 跟随 / 自定义代理地址并设置账号名。
-   - 选择 **根据 Magpie 代理列表一键批量生成账号**：按当前 Magpie 代理列表一键生成并绑定全部账号。
+   - **选择代理新增账号**：挑选单个 Magpie 代理 / 直连 / 跟随 / 自定义代理地址并设置账号名。
+   - **根据 Magpie 代理列表一键批量生成账号**：按当前 Magpie 全局代理列表一键生成并绑定全部账号。
+   - **从外部文件或文本批量导入代理（不写入全局代理）**：输入本地文件路径或直接粘贴代理列表即可批量建号。
+   - 也可直接在 OpenCode Zen Free 的菜单中点击 **「从文件导入账号…」**，选择 `.txt`/`.json` 文件或在多行文本框中粘贴代理列表。
 4. 后续也可随时在 Magpie 原生的 **供应商 → OpenCode Zen Free → 高级 → 代理** 中查看或调整任意账号的代理。
+5. 如在 Agent 中看不到 `OpenCode Zen Free` 的模型，请检查 **路由（Routing）** 中是否被某个勾选了「隐藏成员模型 / 仅以路由分组列出」的分组纳管。
 
 ## 保留的上游核心能力
 
