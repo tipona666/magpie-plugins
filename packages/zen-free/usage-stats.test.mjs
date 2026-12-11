@@ -112,6 +112,7 @@ test("an account with no calls today still gets a zero row", () => {
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.equal(windows.length, 1);
     assert.equal(windows[0].display, "0 tokens · in 0 / out 0");
+    assert.ok(windows[0].resetsAt);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
