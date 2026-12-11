@@ -205,6 +205,7 @@ export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
     name: "Today",
     text: "tokens",
     display: breakdown(t),
+    ...(models.length ? {} : { resetsAt: nextMidnight(now) }),
   });
   for (const model of models) {
     const label = String(model.name || "unknown").replace(/-free$/i, "") || "unknown";
