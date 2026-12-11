@@ -37,10 +37,12 @@ import {
   withProxyScheme,
 } from "./magpie-proxies.mjs";
 import {
+  clearClashRequestFailure,
   deleteClashSubscription,
   describeClashSubscriptionUsage,
   importOrUpdateClashSubscription,
   maintainDueClashSubscriptions,
+  noteClashRequestFailure,
   readClashSubscriptions,
   refreshClashSubscriptions,
   rotateClashSubscriptions,
@@ -2301,13 +2303,45 @@ async function server(_input, options = {}) {
               if (given.get("anthropic-beta")) headers.set("anthropic-beta", given.get("anthropic-beta"));
             }
             const upstream = baseURL === DEFAULT_BASE ? OPENCODE_BASE[protocol] : baseURL;
-            const response = await fetch(`${upstream}${PATHS[protocol]}`, {
-              method: "POST",
-              headers,
-              body: JSON.stringify(body),
-              signal: request.signal,
-              redirect: "error",
-            });
+            const clashSubId =
+              typeof currentAuth?.metadata?.clashSubId === "string"
+                ? currentAuth.metadata.clashSubId.trim()
+                : "";
+            const clashSlotIndex = Number(currentAuth?.metadata?.clashSlotIndex) || 0;
+            let response;
+            try {
+              response = await fetch(`${upstream}${PATHS[protocol]}`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify(body),
+                signal: request.signal,
+                redirect: "error",
+              });
+            } catch (error) {
+              // A node can die between probes. Two quick network failures plus
+              // one confirmation probe pause that slot immediately, so Magpie
+              // stops picking it instead of failing until the next refresh.
+              if (clashSubId && !request.signal.aborted) {
+                void noteClashRequestFailure({
+                  magpieDir,
+                  subId: clashSubId,
+                  slotIndex: clashSlotIndex,
+                  reason: String(error?.cause?.code || error?.message || "request failed"),
+                  baseURL,
+                  probeNode: clashProbeNode,
+                  timeoutMs: probeTimeoutMs,
+                  client: _input?.client,
+                  isMagpieHost,
+                  currentSlot:
+                    typeof _input?.magpie?.account === "function"
+                      ? _input.magpie.account(PROVIDER)
+                      : "",
+                  pluginProviderId: PROVIDER,
+                }).catch(() => {});
+              }
+              throw error;
+            }
+            if (clashSubId) clearClashRequestFailure(clashSubId, clashSlotIndex);
             // Zen meters the egress address, not the account: a 429 is kept
             // per slot and the card says when the address's day rolls over.
             const healthScope = authAccountScope(currentAuth);
