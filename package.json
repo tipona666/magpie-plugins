@@ -1,7 +1,7 @@
 {
   "name": "@tipona666/opencode-zen-free-auth",
   "version": "0.2.0",
-  "description": "OpenCode Zen free models with multi-account support and Magpie IP proxy binding",
+  "description": "OpenCode Zen 免费模型插件（支持多账号与 Magpie IP 代理绑定）",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
@@ -20,7 +20,7 @@
   ],
   "keywords": ["opencode", "opencode-plugin", "zen", "free", "magpie", "multi-account", "proxy"],
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/tipona666/plugins", "directory": "packages/zen-free" },
+  "repository": { "type": "git", "url": "https://github.com/tipona666/magpie-plugins", "directory": "packages/zen-free" },
   "upstream": {
     "repository": "https://github.com/magpie-community/plugins",
     "directory": "packages/zen-free",
