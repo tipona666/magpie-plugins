@@ -189,17 +189,15 @@ export function readAccountTokenUsage(magpieDir, accountName, { now = Date.now()
   return accounts.get(name.toLowerCase()) ?? blankStats(name);
 }
 
-// tokenUsageWindows makes the card rows. One row per model used today carries
-// today's tokens as its amount and the same model's last-30-days tokens as its
-// limit: Magpie draws the count and bar, and its All-accounts strip adds those
-// amounts and limits over the provider's accounts. The strip therefore shows
-// the channel's total, while each account keeps its own one line per model.
-// Today's count is not written as a text row: mergeQuotas leaves text rows out
-// of the summary.
+// tokenUsageWindows makes the card rows. One account has one counted row:
+// today's tokens as its amount and the account's last-30-days tokens as its
+// limit. Magpie draws the count and bar, and its All-accounts strip adds those
+// amounts and limits over the provider's accounts, so the strip is the
+// channel's total. Today's count is not written as a text row: mergeQuotas
+// leaves text rows out of the summary.
 export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
   if (!stats) return [];
-  const models = (stats.models ?? []).filter((model) => model.today.total > 0);
-  if (!models.length) {
+  if (!(stats.today?.total > 0)) {
     return [
       {
         name: "Today",
@@ -209,17 +207,16 @@ export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
       },
     ];
   }
-  return models.map((model) => ({
-    // The model names the row in an account and in the All-accounts strip;
-    // "Today" keeps the amount from reading as a quota that resets.
-    name: `Today · ${model.name}`,
-    amount: model.today.total,
-    // The reference is the same model's last 30 days, today included. It is a
-    // usage comparison, not a vendor allowance, so the window is set aside.
-    limit: Math.max(model.days.total, model.today.total),
+  // One account, one usage figure: today's tokens for the whole account.
+  // Naming it "Today" keeps the count from reading as a quota that resets;
+  // the reference is the account's last 30 days, today included.
+  return [{
+    name: "Today",
+    amount: stats.today.total,
+    limit: Math.max(stats.days.total, stats.today.total),
     unit: "tokens",
     // This is a usage figure, not a vendor allowance: keep it out of routing
     // and account caps, while mergeQuotas still adds it for the summary.
     aside: true,
-  }));
+  }];
 }
