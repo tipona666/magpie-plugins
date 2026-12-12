@@ -79,17 +79,19 @@
   .acct-tools input { flex: 1; max-width: 280px; font-size: 11px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
   .acct-found { color: var(--muted); font-size: 11px; }
   .acct-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  .acct-table col.c-account { width: 20%; }
-  .acct-table col.c-proxy { width: 25%; }
-  .acct-table col.c-exit { width: 14%; }
+  .acct-table col.c-primary { width: 25%; }
+  .acct-table col.c-secondary { width: 20%; }
   .acct-table col.c-today { width: 10%; }
-  .acct-table col.c-status { width: 23%; }
+  .acct-table col.c-status { width: 15%; }
+  .acct-table col.c-accounts { width: 22%; }
   .acct-table col.c-act { width: 8%; }
   .acct-table th, .acct-table td { padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.35; text-align: left; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acct-table th { color: var(--muted); font-weight: 500; }
   .acct-table .num { text-align: right; }
   .acct-table .act { text-align: right; padding-right: 10px; }
   .acct-table td.dim { color: var(--muted); }
+  .acct-table td.primary { font-weight: 600; }
+  .acct-table td.accounts { color: var(--muted); font-size: 10px; }
   .acct-status.cooling { color: #d88; }
   .acct-status.paused { color: #d66; }
   .acct-refresh { width: 24px; height: 22px; padding: 0; line-height: 1; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
@@ -172,14 +174,14 @@
   </section>
 
   <section class="card">
-    <div class="head"><b id="accountsTitle">渠道账号</b><span id="accountCounts">账号 0 · 限流 0 · 暂停 0 · 可用 0</span></div>
+    <div class="head"><b id="accountsTitle">节点用量</b><span id="accountCounts">账号 0 · 节点 0 · 限流 0 · 暂停 0 · 可用 0</span></div>
     <div class="acct-tools">
-      <input id="acctSearch" type="search" placeholder="搜索账号 / 状态…">
+      <input id="acctSearch" type="search" placeholder="搜索节点 / 出口 / 账号 / 状态…">
       <span class="acct-found" id="acctFound"></span>
     </div>
     <table class="acct-table">
-      <colgroup><col class="c-account"><col class="c-proxy"><col class="c-exit"><col class="c-today"><col class="c-status"><col class="c-act"></colgroup>
-      <thead><tr><th id="thAccount">账号</th><th id="thProxy">代理</th><th id="thExit">出口地址</th><th id="thToday" class="num">今日</th><th id="thStatus">状态</th><th></th></tr></thead>
+      <colgroup><col class="c-primary"><col class="c-secondary"><col class="c-today"><col class="c-status"><col class="c-accounts"><col class="c-act"></colgroup>
+      <thead><tr><th id="thPrimary">代理节点</th><th id="thSecondary">出口地址</th><th id="thToday" class="num">今日</th><th id="thStatus">状态</th><th id="thAccounts">账号（载体）</th><th></th></tr></thead>
       <tbody id="accounts"></tbody>
     </table>
     <div class="pager">

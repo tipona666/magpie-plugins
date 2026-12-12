@@ -139,17 +139,14 @@
     const shown = filteredRows.slice(start, start + PAGE_SIZE);
     $("accounts").replaceChildren(...shown.map((a) => {
       const tr = document.createElement("tr");
-      const name = document.createElement("td");
-      name.textContent = a.name || a.slotKey || "";
-      name.title = name.textContent;
-      const proxy = document.createElement("td");
-      proxy.className = "dim";
-      proxy.textContent = a.proxy || "—";
-      proxy.title = proxy.textContent;
-      const exit = document.createElement("td");
-      exit.className = "dim";
-      exit.textContent = a.exitIp || "—";
-      exit.title = exit.textContent;
+      const primary = document.createElement("td");
+      primary.className = "primary";
+      primary.textContent = a.primary || "—";
+      primary.title = primary.textContent;
+      const secondary = document.createElement("td");
+      secondary.className = "dim";
+      secondary.textContent = a.secondary || "—";
+      secondary.title = secondary.textContent;
       const mid = document.createElement("td");
       mid.className = "num";
       mid.textContent = fmt(a.today);
@@ -157,18 +154,24 @@
       status.className = `status acct-status ${a.status || ""}`;
       status.textContent = a.detail || "";
       status.title = status.textContent;
+      const accounts = document.createElement("td");
+      accounts.className = "accounts";
+      accounts.textContent = a.users.join("、") || `— (${a.count})`;
+      accounts.title = accounts.textContent;
       const act = document.createElement("td");
       act.className = "act";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "acct-refresh";
       btn.textContent = "↻";
-      btn.title = say("Refresh this account", "刷新此账号");
+      btn.title = say("Refresh these accounts", "刷新该节点下的账号");
       btn.onclick = async () => {
         btn.disabled = true;
         try {
-          const r = await api(`api/refresh?user=${encodeURIComponent(a.user || a.name)}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-          if (r.error) throw new Error(r.error);
+          for (const user of a.users) {
+            const r = await api(`api/refresh?user=${encodeURIComponent(user)}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+            if (r.error) throw new Error(r.error);
+          }
           await Promise.all([refreshAccounts(), refresh()]);
         } catch (error) {
           $("status").textContent = error.message;
@@ -177,7 +180,7 @@
         }
       };
       act.append(btn);
-      tr.append(name, proxy, exit, mid, status, act);
+      tr.append(primary, secondary, mid, status, accounts, act);
       return tr;
     }));
     const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
@@ -210,20 +213,46 @@
       : say(`${filteredRows.length} of ${accountRows.length}`, `${filteredRows.length} / ${accountRows.length}`);
   }
 
+  function groupAccountRows() {
+    const byExit = dim === "exit";
+    const groups = new Map();
+    for (const a of accountRows) {
+      const primary = String((byExit ? a.exitIp : a.proxy) || (byExit ? "未知出口" : "未知节点"));
+      const secondary = String((byExit ? a.proxy : a.exitIp) || "—");
+      let g = groups.get(primary);
+      if (!g) {
+        g = { primary, secondary, today: 0, status: "available", detail: a.detail || "", users: [], count: 0 };
+        groups.set(primary, g);
+      }
+      g.today += Number(a.today) || 0;
+      g.count++;
+      const name = a.user || a.name || "";
+      if (name && !g.users.includes(name)) g.users.push(name);
+      const rank = { available: 0, cooling: 1, paused: 2 };
+      if ((rank[a.status] || 0) > (rank[g.status] || 0)) {
+        g.status = a.status || "available";
+        g.detail = a.detail || "";
+      }
+    }
+    return [...groups.values()].sort((a, b) => b.today - a.today || a.primary.localeCompare(b.primary));
+  }
+
   function filterAccounts() {
     const term = String($("acctSearch").value || "").trim().toLowerCase();
+    const rows = groupAccountRows();
     filteredRows = term
-      ? accountRows.filter((a) => [a.name, a.user, a.proxy, a.exitIp, a.detail, a.status].some((v) => String(v || "").toLowerCase().includes(term)))
-      : accountRows.slice();
+      ? rows.filter((a) => [a.primary, a.secondary, a.users.join(" "), a.detail, a.status].some((v) => String(v || "").toLowerCase().includes(term)))
+      : rows;
     page = 1;
     renderAccountPage();
   }
 
   function drawAccounts(d = {}) {
     accountRows = Array.isArray(d.accounts) ? d.accounts.slice() : [];
+    const nodes = new Set(accountRows.map((a) => a.proxy).filter(Boolean)).size;
     $("accountCounts").textContent = zh
-      ? `账号 ${d.total ?? accountRows.length} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
-      : `${d.total ?? accountRows.length} accounts · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
+      ? `账号 ${d.total ?? accountRows.length} · 节点 ${nodes} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
+      : `${d.total ?? accountRows.length} accounts · ${nodes} nodes · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
     filterAccounts();
   }
 
@@ -260,13 +289,13 @@
 
   function words() {
     $("title").textContent = say("Zen Usage Board", "Zen 用量面板");
-    $("accountsTitle").textContent = say("Channel accounts", "渠道账号");
-    $("thAccount").textContent = say("Account", "账号");
-    $("thProxy").textContent = say("Proxy", "代理");
-    $("thExit").textContent = say("Exit address", "出口地址");
+    $("accountsTitle").textContent = say("Node usage", "节点用量");
+    $("thPrimary").textContent = dim === "exit" ? say("Exit address", "出口 IP") : say("Proxy node", "代理节点");
+    $("thSecondary").textContent = dim === "exit" ? say("Proxy node", "代理节点") : say("Exit address", "出口地址");
     $("thToday").textContent = say("Today", "今日");
     $("thStatus").textContent = say("Status", "状态");
-    $("acctSearch").placeholder = say("Search account / proxy / status…", "搜索账号 / 代理 / 状态…");
+    $("thAccounts").textContent = say("Accounts (carriers)", "账号（载体）");
+    $("acctSearch").placeholder = say("Search node / exit / account / status…", "搜索节点 / 出口 / 账号 / 状态…");
     $("sub").textContent = say("OpenCode Zen Free · today's tokens by local hour", "OpenCode Zen Free · 今日 Token 按本地小时统计");
     $("chartTitle").textContent = say("Today's tokens", "今日 Token");
     $("note").textContent = say("From Magpie's usage.jsonl; only actual use counts.", "数据来自 Magpie 的 usage.jsonl；只统计实际用量。");
@@ -457,6 +486,7 @@
     dim = b.dataset.dim;
     selectedKey = "";
     for (const x of $("dimTabs").querySelectorAll("button")) x.classList.toggle("active", x === b);
+    words();
     refresh();
   };
   $("groupPick").onchange = (event) => { selectedKey = event.target.value; refresh(); };
