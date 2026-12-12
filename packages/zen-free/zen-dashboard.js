@@ -53,12 +53,14 @@
       const val = document.createElement("div");
       val.className = "val";
       val.textContent = v ? fmt(v) : "";
-      col.title = `${pad(h)}:00–${pad(h)}:59 · ${fmt(v)} tokens`;
+      const when = `${pad(h)}:00–${pad(h)}:59 · ${fmt(v)} tokens`;
+      col.title = when;
+      col.onclick = () => { $("chartTip").textContent = when; };
       col.append(bar, val);
       return col;
     }));
     $("chart").setAttribute("aria-label", say("Tokens used per hour today", "今日每小时使用的 Token"));
-    $("axis").replaceChildren(...[0, 4, 8, 12, 16, 20].map((h) => {
+    $("axis").replaceChildren(...[0, 6, 12, 18, 23].map((h) => {
       const s = document.createElement("span");
       s.textContent = `${pad(h)}:00`;
       return s;
@@ -66,6 +68,7 @@
     $("day").textContent = d.day || "";
     $("total").textContent = fmt(d.total ?? hours.reduce((a, b) => a + b, 0));
     $("unit").textContent = say("tokens today", "今日 Token");
+    if (!$("chartTip").textContent) $("chartTip").textContent = say("Tap a bar for that hour's tokens", "点按柱子查看该小时 Token");
   }
 
   function renderAccountPage() {
