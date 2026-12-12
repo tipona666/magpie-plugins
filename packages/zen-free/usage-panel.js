@@ -70,15 +70,16 @@
     s.src = `usage-panel-data.js?v=${Date.now()}`;
     s.onload = () => { draw(); s.remove(); };
     s.onerror = () => { draw(); s.remove(); };
-    document.head.append(s);
+    // appendChild is the method Magpie's inlining bridge patches, so the
+    // sandboxed frame can fetch this file through the window.
+    document.head.appendChild(s);
   }
 
   draw();
   load();
-  let timer = 0;
-  const start = () => { if (!timer) timer = setInterval(load, 5000); };
-  const stop = () => { if (timer) { clearInterval(timer); timer = 0; } };
-  if (globalThis.magpie?.onVisibility) globalThis.magpie.onVisibility((visible) => visible ? (load(), start()) : stop());
-  else start();
-  if (globalThis.magpie?.ready) globalThis.magpie.ready.then(() => { draw(); start(); }).catch(() => {});
+  // Keep refreshing even when the page first reports itself hidden: that
+  // first load can race the bridge's setup, and the panel would sit at 0M.
+  setInterval(load, 5000);
+  if (globalThis.magpie?.onVisibility) globalThis.magpie.onVisibility((visible) => { if (visible) load(); });
+  if (globalThis.magpie?.ready) globalThis.magpie.ready.then(() => { draw(); load(); }).catch(() => {});
 })();
