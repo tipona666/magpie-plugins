@@ -47,9 +47,10 @@
   .col { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
   .bar { width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--accent); opacity: .85; }
   .val { height: 13px; margin-top: 2px; font-size: 9px; line-height: 13px; text-align: center; color: var(--muted); overflow: hidden; white-space: nowrap; }
-  .axis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; margin-top: 3px; }
+  .axis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 3px; }
   .axis span { font-size: 10px; color: var(--faint); }
   .axis span:last-child { text-align: right; }
+  .chart-tip { min-height: 14px; margin-top: 4px; color: var(--muted); font-size: 10px; }
   .note { margin: 8px 0 0; color: var(--faint); font-size: 10px; }
   .acct-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 6px; }
   .acct-tools input { flex: 1; max-width: 280px; font-size: 11px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
@@ -66,6 +67,16 @@
   .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 11px; color: var(--muted); }
   .pager button { min-width: 28px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
   .pager button:disabled { opacity: .4; cursor: default; }
+  @media (max-width: 720px) {
+    body { padding: 14px 12px 24px; }
+    .card { padding: 12px; }
+    .sum b { font-size: 26px; }
+    .chart { gap: 1px; height: 88px; }
+    .val { display: none; }
+    .head-actions button { padding: 6px 10px; }
+    .acct-table th, .acct-table td { padding: 5px 4px; font-size: 10px; }
+    .acct-table td.status { width: 110px; }
+  }
 </style>
 </head>
 <body>
@@ -88,6 +99,7 @@
     <div class="sum"><b id="total">0M</b><span id="unit">tokens</span></div>
     <div class="chart" id="chart" role="img"></div>
     <div class="axis" id="axis"></div>
+    <div class="chart-tip" id="chartTip"></div>
     <p class="note" id="note">数据来自 Magpie 的 usage.jsonl；每个账号只统计当天实际用量。</p>
   </section>
 
