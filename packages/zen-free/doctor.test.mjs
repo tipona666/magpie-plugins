@@ -102,7 +102,7 @@ test("an empty pool still prints a report instead of failing", (t) => {
   assert.match(formatDoctorReport(report, "zh"), /没有已导入的 Clash 订阅/);
 });
 
-test("the health report is reachable from a card action in both languages", async (t) => {
+test("the health report hook works in both languages from the plugin page", async (t) => {
   const sub = makeSub();
   const dir = makeMagpieDir(t, [sub]);
   const hooks = await ZenFreePlugin({ directory: dir, magpie: { cardActions: true } });
@@ -113,8 +113,7 @@ test("the health report is reachable from a card action in both languages", asyn
     metadata: { proxyId: "@px", clashSubId: "s1", clashSlotIndex: 1, clashExitIp: "203.0.113.7" },
   };
   const usage = await hooks.auth.usage(async () => auth);
-  assert.ok(usage.actions.some((action) => action.id === "doctor"));
-  assert.equal(usage.actions.find((a) => a.id === "doctor").labels.zh, "体检报告");
+  assert.equal(usage.actions, undefined);
 
   const out = await hooks.auth.action(async () => auth, {}, { id: "doctor" });
   assert.match(out.message, /distinct egress 2/);
