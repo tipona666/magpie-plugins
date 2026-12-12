@@ -353,7 +353,7 @@ test("batch generation fails gracefully when Magpie has no saved proxies", async
   assert.match(res.error, /代理/);
 });
 
-test("usage shows live proxy label from providers.json and card action sync-proxies adds new proxies", async (t) => {
+test("usage shows live proxy label from providers.json and the page's sync-proxies hook adds new proxies", async (t) => {
   const dir = makeMagpieDir(t, {
     settings: {
       proxies: [
@@ -372,7 +372,7 @@ test("usage shows live proxy label from providers.json and card action sync-prox
   const u1 = await hooks.auth.usage(async () => auth1);
   assert.equal(u1.plan, "Tokyo-1");
   assert.deepEqual(u1.windows, []);
-  assert.equal(u1.actions?.[0]?.id, "sync-proxies");
+  assert.equal(u1.actions, undefined);
 
   // User changes proxy in Magpie UI (providers.json) -> usage reflects live proxy immediately!
   bindAccountProxies(dir, [{ accountName: "Tokyo-1", proxyRef: "@px2" }]);
@@ -380,7 +380,7 @@ test("usage shows live proxy label from providers.json and card action sync-prox
   const u2 = await hooks.auth.usage(async () => auth1);
   assert.equal(u2.plan, "Osaka-2");
 
-  // Click card action sync-proxies -> creates missing proxy account (px1 since Tokyo-1 moved to px2!)
+  // Run sync-proxies from the plugin page -> creates missing proxy account (px1 since Tokyo-1 moved to px2!)
   host.setCurrentSlot("opencode-zen-free");
   const act = await hooks.auth.action(async () => auth1, {}, { id: "sync-proxies" });
   assert.match(act.message, /Added 1 proxy account/);

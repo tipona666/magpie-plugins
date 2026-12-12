@@ -50,6 +50,7 @@ import {
   updateClashSubscriptionSettings,
 } from "./clash-subscriptions.mjs";
 import { readAccountTokenUsage, refreshTokenPanelData, tokenUsageWindows } from "./usage-stats.mjs";
+import { startZenPageService } from "./page-service.mjs";
 import {
   accountHealth,
   cooldownText,
@@ -756,7 +757,16 @@ async function server(_input, options = {}) {
   const docsURL = httpURL(options.docsURL ?? DOCS);
   const magpieDir = resolveMagpieDir(_input, options);
   const isMagpieHost = Boolean(_input?.magpie);
-  const hasCardActions = _input?.magpie?.cardActions === true;
+  // Channel-level operations now live on the plugin's own page. Magpie can
+  // only attach auth.usage actions to an account card, which put them inside
+  // the first account and looked wrong for a provider-wide command.
+  const hasCardActions = false;
+
+  // The page has no RPC channel into the host; it calls the local service.
+  // MAGPIE_ADDR is only set in a real Magpie host, so tests never bind a port.
+  if (isMagpieHost && process.env.MAGPIE_ADDR) {
+    startZenPageService({ magpieDir, input: _input, options });
+  }
 
   function summarizeNames(items, max = 6) {
     const names = items.map((item) => item.name).filter(Boolean);

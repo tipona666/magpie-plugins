@@ -1,7 +1,7 @@
 {
   "name": "@tipona666/opencode-zen-free-auth",
-  "version": "0.12.0",
-  "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行，单位 M）、Usage 页按小时 Token 图、体检报告）",
+  "version": "0.13.0",
+  "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行，单位 M）、专属页面按小时 Token 图与渠道级同步/体检）",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
@@ -18,6 +18,9 @@
     "usage-panel.html",
     "usage-panel.js",
     "usage-panel-data.js",
+    "page-service.mjs",
+    "zen-page.html",
+    "zen-page.js",
     "models.mjs",
     "stream.mjs",
     "tool-response.mjs",
@@ -40,6 +43,17 @@
   "magpie": {
     "icon": "https://opencode.ai/favicon-v3.ico",
     "maxConcurrency": 2,
+    "page": {
+      "title": "OpenCode Zen Free",
+      "titles": { "zh": "OpenCode Zen Free", "zh-TW": "OpenCode Zen Free" },
+      "file": "zen-page.html",
+      "service": { "port": 34897, "option": "port" }
+    },
+    "options": { "port": 34897 },
+    "actions": [
+      { "id": "sync", "menu": "provider", "title": "Sync Magpie proxies", "titles": { "zh": "同步 Magpie 代理账号", "zh-TW": "同步 Magpie 代理帳號" } },
+      { "id": "doctor", "menu": "provider", "title": "Health report", "titles": { "zh": "体检报告", "zh-TW": "體檢報告" } }
+    ],
     "panels": [
       {
         "slot": "usage",

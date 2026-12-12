@@ -507,7 +507,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.ok(initialPair[0] && initialPair[1]);
   assert.notEqual(initialPair[0], initialPair[1]);
 
-  // Usage card shows expiry (`until`), traffic window, balance, node name + latency, and subscription-scoped actions (including confirm delete)
+  // Usage card shows expiry (`until`), traffic window, balance, node name + latency; channel actions now live on the plugin page, not on cards
   const usage1 = await hooks.auth.usage(async () => accounts1[0].auth);
   assert.equal(usage1.until, new Date(futureExpire * 1000).toISOString());
   assert.match(usage1.plan, /住宅订阅A/);
@@ -516,14 +516,10 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(usage1.windows.length, 1);
   assert.equal(usage1.windows[0].name, "订阅流量");
   assert.equal(usage1.windows[0].used, 30);
-  assert.deepEqual(
-    usage1.actions.map((a) => a.id),
-    ["rotate-clash", "refresh-clash", "remove-clash", "sync-proxies", "doctor"],
-  );
-  assert.match(usage1.actions[2].confirms.zh, /住宅订阅A/);
+  assert.equal(usage1.actions, undefined);
 
-  // A slot after the first carries no group-wide buttons: with 30+ rows the
-  // same menu under every account is noise.
+  // No account carries card actions any more: with 30+ rows the same menu
+  // under every account was noise, and channel commands belong on the page.
   const usage2 = await hooks.auth.usage(async () => accounts1[1].auth);
   assert.equal(usage2.actions, undefined);
 
