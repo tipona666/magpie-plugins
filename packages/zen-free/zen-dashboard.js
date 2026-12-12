@@ -79,6 +79,14 @@
       const name = document.createElement("td");
       name.textContent = a.name || a.slotKey || "";
       name.title = name.textContent;
+      const proxy = document.createElement("td");
+      proxy.className = "dim";
+      proxy.textContent = a.proxy || "—";
+      proxy.title = proxy.textContent;
+      const exit = document.createElement("td");
+      exit.className = "dim";
+      exit.textContent = a.exitIp || "—";
+      exit.title = exit.textContent;
       const mid = document.createElement("td");
       mid.className = "num";
       mid.textContent = fmt(a.today);
@@ -106,12 +114,32 @@
         }
       };
       act.append(btn);
-      tr.append(name, mid, status, act);
+      tr.append(name, proxy, exit, mid, status, act);
       return tr;
     }));
     const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
     page = Math.min(page, pages);
-    $("pageInfo").textContent = `${page} / ${pages}`;
+    const numbers = [];
+    for (let i = 1; i <= pages; i++) {
+      if (pages <= 7 || i === 1 || i === pages || Math.abs(i - page) <= 1) numbers.push(i);
+      else if (numbers.at(-1) !== "…") numbers.push("…");
+    }
+    $("pageNumbers").replaceChildren(...numbers.map((n) => {
+      if (n === "…") {
+        const s = document.createElement("span");
+        s.className = "page-ellipsis";
+        s.textContent = "…";
+        return s;
+      }
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = String(n);
+      b.className = n === page ? "active" : "";
+      b.setAttribute("aria-label", say(`Page ${n}`, `第 ${n} 页`));
+      b.onclick = () => { page = n; renderAccountPage(); };
+      return b;
+    }));
+    $("pageInfo").textContent = say(`Page ${page} of ${pages}`, `第 ${page} / ${pages} 页`);
     $("prevPage").disabled = page <= 1;
     $("nextPage").disabled = page >= pages;
     $("acctFound").textContent = filteredRows.length === accountRows.length
@@ -122,7 +150,7 @@
   function filterAccounts() {
     const term = String($("acctSearch").value || "").trim().toLowerCase();
     filteredRows = term
-      ? accountRows.filter((a) => [a.name, a.user, a.detail, a.status].some((v) => String(v || "").toLowerCase().includes(term)))
+      ? accountRows.filter((a) => [a.name, a.user, a.proxy, a.exitIp, a.detail, a.status].some((v) => String(v || "").toLowerCase().includes(term)))
       : accountRows.slice();
     page = 1;
     renderAccountPage();
@@ -145,12 +173,15 @@
   }
 
   function words() {
+    $("title").textContent = say("Zen Usage Board", "Zen 用量面板");
     $("accountsTitle").textContent = say("Channel accounts", "渠道账号");
     $("thAccount").textContent = say("Account", "账号");
+    $("thProxy").textContent = say("Proxy", "代理");
+    $("thExit").textContent = say("Exit address", "出口地址");
     $("thToday").textContent = say("Today", "今日");
     $("thStatus").textContent = say("Status", "状态");
-    $("acctSearch").placeholder = say("Search account / status…", "搜索账号 / 状态…");
-    $("sub").textContent = say("Today's tokens by local hour, with no guessed quota", "今日 Token 按本地小时统计，不估算总额度");
+    $("acctSearch").placeholder = say("Search account / proxy / status…", "搜索账号 / 代理 / 状态…");
+    $("sub").textContent = say("OpenCode Zen Free · today's tokens by local hour", "OpenCode Zen Free · 今日 Token 按本地小时统计");
     $("chartTitle").textContent = say("Today's tokens", "今日 Token");
     $("note").textContent = say("From Magpie's usage.jsonl; only actual use counts.", "数据来自 Magpie 的 usage.jsonl；只统计实际用量。");
     $("sync").textContent = say("Sync Magpie proxies", "同步 Magpie 代理账号");

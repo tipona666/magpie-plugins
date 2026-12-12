@@ -1,6 +1,6 @@
 {
   "name": "@tipona666/opencode-zen-free-auth",
-  "version": "0.16.2",
+  "version": "0.17.0",
   "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行，单位 M）、专属页面渠道摘要/分页检索账号明细/按小时 Token 图与同步/体检）",
   "type": "module",
   "main": "./opencode.mjs",
@@ -46,8 +46,8 @@
     "icon": "https://opencode.ai/favicon-v3.ico",
     "maxConcurrency": 2,
     "page": {
-      "title": "OpenCode Zen Free",
-      "titles": { "zh": "OpenCode Zen Free", "zh-TW": "OpenCode Zen Free" },
+      "title": "Zen Usage Board",
+      "titles": { "zh": "Zen 用量面板", "zh-TW": "Zen 用量面板" },
       "file": "zen-page.html",
       "service": { "port": 34897, "option": "port" }
     },

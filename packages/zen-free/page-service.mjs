@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PROVIDER } from "./models.mjs";
-import { authAccountScope, readZenFreeAccounts, syncProxyAccounts } from "./magpie-proxies.mjs";
+import { authAccountScope, describeAccountProxy, readMagpieProxies, readZenFreeAccounts, syncProxyAccounts } from "./magpie-proxies.mjs";
 import { isPausedSlot, readClashSubscriptions } from "./clash-subscriptions.mjs";
 import { accountHealth, coolingScopes, cooldownText, cooldownTextZh, readHealth } from "./proxy-health.mjs";
 import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
@@ -85,8 +85,10 @@ function accountSummary(magpieDir, lang = "en") {
   const accounts = readZenFreeAccounts(magpieDir, PROVIDER);
   const health = readHealth(magpieDir);
   const cooling = new Set(coolingScopes(health, now).map((x) => String(x)));
+  const subs = readClashSubscriptions(magpieDir);
+  const proxies = readMagpieProxies(magpieDir).proxies;
   const paused = new Set();
-  for (const sub of readClashSubscriptions(magpieDir)) {
+  for (const sub of subs) {
     for (const slot of sub.slots || []) if (isPausedSlot(slot) && slot.slotKey) paused.add(String(slot.slotKey));
   }
   const used = new Map(accountTokenStats(magpieDir, { now, provider: PROVIDER }).map((a) => [a.accountName.toLowerCase(), a.total]));
@@ -95,10 +97,29 @@ function accountSummary(magpieDir, lang = "en") {
     const entry = accountHealth(health, scope);
     const isPaused = paused.has(String(scope)) || paused.has(String(a.slotKey));
     const isCooling = cooling.has(String(scope)) || cooling.has(String(a.lowerName));
+    const meta = a.auth?.metadata || {};
+    const subId = String(meta.clashSubId || "");
+    const slotIndex = Number(meta.clashSlotIndex) || 0;
+    const sub = subs.find((s) => s.id === subId);
+    const slot = sub?.slots?.find((s) => Number(s.index) === slotIndex || String(s.accountName || "").toLowerCase() === a.lowerName);
+    const nodeName = String(slot?.nodeName || meta.clashNodeName || meta.proxyName || "");
+    const latency = Number(slot?.latencyMs ?? meta.clashLatencyMs ?? 0);
+    const proxy = nodeName
+      ? `${sub?.name ? `${sub.name} · ` : ""}${nodeName}${latency > 0 ? ` (${latency}ms)` : ""}`
+      : describeAccountProxy(magpieDir, a.auth, PROVIDER);
+    let exitIp = String(slot?.exitIp || meta.clashExitIp || "");
+    if (!exitIp && a.proxyRef) {
+      const saved = proxies.find((p) => p.ref === a.proxyRef || p.id === a.proxyId);
+      try {
+        if (saved?.url) exitIp = new URL(saved.url).hostname;
+      } catch {}
+    }
     return {
       name: a.accountName || a.slotKey,
       slotKey: a.slotKey,
       user: a.accountName,
+      proxy,
+      exitIp,
       today: used.get(a.lowerName) || 0,
       status: isPaused ? "paused" : isCooling ? "cooling" : "available",
       detail: isPaused
