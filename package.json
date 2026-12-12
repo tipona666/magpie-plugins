@@ -1,5 +1,5 @@
 {
-  "name": "@tipona666/magpie-plugins",
+  "name": "@superhuangzy/magpie-plugins",
   "private": true,
   "workspaces": ["packages/*"],
   "scripts": {

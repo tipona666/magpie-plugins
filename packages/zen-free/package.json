@@ -1,5 +1,5 @@
 {
-  "name": "@tipona666/opencode-zen-free-auth",
+  "name": "@superhuangzy/opencode-zen-free-auth",
   "version": "0.21.0",
   "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转与原生多设备加密同步、探活重试与失败暂停、出口 IP 去重与 429 冷却、今日 Token 与用量面板、最近 24 小时订阅轮询日志、结构化体检）",
   "type": "module",
@@ -35,9 +35,9 @@
   ],
   "keywords": ["opencode", "opencode-plugin", "zen", "free", "magpie", "multi-account", "proxy", "clash"],
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/tipona666/magpie-plugins", "directory": "packages/zen-free" },
-  "homepage": "https://github.com/tipona666/magpie-plugins/tree/main/packages/zen-free",
-  "bugs": { "url": "https://github.com/tipona666/magpie-plugins/issues" },
+  "repository": { "type": "git", "url": "https://github.com/superhuangzy/magpie-plugins", "directory": "packages/zen-free" },
+  "homepage": "https://github.com/superhuangzy/magpie-plugins/tree/main/packages/zen-free",
+  "bugs": { "url": "https://github.com/superhuangzy/magpie-plugins/issues" },
   "upstream": {
     "repository": "https://github.com/magpie-community/plugins",
     "directory": "packages/zen-free",

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Sync each packages/<name> directory to a root-level git branch pkg-<name>
 # so Magpie can install directly via:
-#   magpie plugin add github:tipona666/magpie-plugins#pkg-<name>
+#   magpie plugin add github:superhuangzy/magpie-plugins#pkg-<name>
 #
 # Usage:
 #   bash scripts/sync-pkg-branch.sh            # sync all packages locally

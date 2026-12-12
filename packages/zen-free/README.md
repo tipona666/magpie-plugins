@@ -82,7 +82,7 @@
 
 ```sh
 # 从 GitHub 直接安装
-magpie plugin add github:tipona666/magpie-plugins#pkg-zen-free
+magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free
 
 # 交互式添加账号（单选代理 / 按 Magpie 代理批量生成 / 从外部文件或文本导入）
 magpie plugin login opencode-zen-free
@@ -92,7 +92,7 @@ magpie accounts import opencode-zen-free ~/proxies.txt --yes
 ```
 
 或在 Magpie 桌面端操作：
-1. 在 **插件（Plugins）→ 发现（Discover）**（保持搜索框为空）滚动到底部 **「已有想装的？」**，输入 `github:tipona666/magpie-plugins#pkg-zen-free` 安装。
+1. 在 **插件（Plugins）→ 发现（Discover）**（保持搜索框为空）滚动到底部 **「已有想装的？」**，输入 `github:superhuangzy/magpie-plugins#pkg-zen-free` 安装。
 2. 如需绑定全局代理，先在 **设置（Settings）→ 代理（Proxies）** 中添加 IP 代理；如不想写入全局代理，可直接跳过此步。
 3. 在 **供应商（Providers）→ 添加 / 添加另一个账号** 中选择 `OpenCode Zen Free`：
    - **选择代理新增账号**：挑选单个 Magpie 代理 / 直连 / 跟随 / 自定义代理地址并设置账号名。
