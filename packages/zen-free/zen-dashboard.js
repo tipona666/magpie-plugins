@@ -18,7 +18,11 @@
   let timer = 0;
   let chartPoints = [];
   let accountRows = [];
+  let allAccountData = { accounts: [] };
   let proxyRows = [];
+  let dim = "all";
+  let selectedKey = "";
+  let currentUsage = null;
   let filteredRows = [];
   let page = 1;
 
@@ -223,12 +227,38 @@
     filterAccounts();
   }
 
+  function applyAccountFilter() {
+    let rows = Array.isArray(allAccountData.accounts) ? allAccountData.accounts.slice() : [];
+    const names = dim === "all" ? null : new Set(currentUsage?.focus?.accountNames || []);
+    if (names) rows = rows.filter((a) => names.has(a.user || a.name));
+    drawAccounts({ ...allAccountData, accounts: rows });
+  }
+
   async function refreshAccounts() {
     try {
-      drawAccounts(await api(`api/accounts?lang=${zh ? "zh" : "en"}`));
+      allAccountData = await api(`api/accounts?lang=${zh ? "zh" : "en"}`);
+      applyAccountFilter();
     } catch (error) {
       $("status").textContent = say("Couldn't read accounts", "读取账号失败") + `: ${error.message}`;
     }
+  }
+
+  function renderGroupPick(d) {
+    const pick = $("groupPick");
+    pick.hidden = dim === "all";
+    if (dim === "all") return;
+    const groups = Array.isArray(d.groups) ? d.groups : [];
+    if (!groups.some((g) => g.key === selectedKey)) {
+      selectedKey = groups[0]?.key || "";
+      return;
+    }
+    pick.replaceChildren(...groups.map((g) => {
+      const opt = document.createElement("option");
+      opt.value = g.key;
+      opt.textContent = `${g.key} · ${fmt(g.total)}`;
+      return opt;
+    }));
+    pick.value = selectedKey;
   }
 
   function words() {
@@ -251,11 +281,24 @@
     $("proxyNone").textContent = say("Clear", "清空");
     $("syncCancel").textContent = say("Cancel", "取消");
     $("reportTitle").textContent = say("Health report", "体检报告");
+    for (const b of $("dimTabs").querySelectorAll("button")) {
+      b.textContent = b.dataset.dim === "all" ? say("All", "全部") : b.dataset.dim === "node" ? say("Proxy node", "代理节点") : say("Exit IP", "出口 IP");
+    }
   }
 
   async function refresh() {
     try {
-      draw(await api("api/usage"));
+      const params = new URLSearchParams({ dim });
+      if (selectedKey) params.set("key", selectedKey);
+      const d = await api(`api/usage?${params}`);
+      renderGroupPick(d);
+      if (dim !== "all" && d.groups?.length && !d.groups.some((g) => g.key === selectedKey)) {
+        selectedKey = d.groups[0].key;
+        return await refresh();
+      }
+      currentUsage = d;
+      draw(d);
+      applyAccountFilter();
     } catch (error) {
       $("status").textContent = say("Couldn't read usage", "读取用量失败") + `: ${error.message}`;
     }
@@ -413,6 +456,15 @@
   }
 
   words();
+  $("dimTabs").onclick = (event) => {
+    const b = event.target.closest("button[data-dim]");
+    if (!b || b.dataset.dim === dim) return;
+    dim = b.dataset.dim;
+    selectedKey = "";
+    for (const x of $("dimTabs").querySelectorAll("button")) x.classList.toggle("active", x === b);
+    refresh();
+  };
+  $("groupPick").onchange = (event) => { selectedKey = event.target.value; refresh(); };
   $("acctSearch").oninput = filterAccounts;
   $("prevPage").onclick = () => { if (page > 1) { page--; renderAccountPage(); } };
   $("nextPage").onclick = () => { if (page * PAGE_SIZE < filteredRows.length) { page++; renderAccountPage(); } };
