@@ -44,6 +44,7 @@ import {
   maintainDueClashSubscriptions,
   noteClashRequestFailure,
   readClashSubscriptions,
+  reconcileClashSubscriptionSync,
   refreshClashSubscriptions,
   rotateClashSubscriptions,
   summarizeClashSubscription,
@@ -51,6 +52,8 @@ import {
 } from "./clash-subscriptions.mjs";
 import { readAccountTokenUsage, refreshTokenPanelData, tokenUsageWindows } from "./usage-stats.mjs";
 import { startZenPageService } from "./page-service.mjs";
+import { pruneSubscriptionLogs } from "./subscription-logs.mjs";
+import { readClashSubscriptionSyncKey } from "./clash-sync.mjs";
 import {
   accountHealth,
   cooldownText,
@@ -274,7 +277,7 @@ function httpURL(value) {
 }
 
 function requirePublic(auth) {
-  if (auth?.type !== "api" || auth.key !== "public") {
+  if (auth?.type !== "api" || (auth.key !== "public" && !readClashSubscriptionSyncKey(auth.key))) {
     throw new Error(
       "OpenCode Zen Free uses the public credential. Enable its free access login method.",
     );
@@ -1115,9 +1118,16 @@ async function server(_input, options = {}) {
       : 60_000;
 
   let clashMaintenancePromise = null;
+  const clashSyncContext = {
+    magpieDir,
+    client: _input?.client,
+    isMagpieHost,
+    currentSlot: typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "",
+    pluginProviderId: PROVIDER,
+  };
   function triggerClashMaintenance() {
     if (!magpieDir || clashMaintenancePromise) return clashMaintenancePromise;
-    clashMaintenancePromise = maintainDueClashSubscriptions({
+    clashMaintenancePromise = reconcileClashSubscriptionSync(clashSyncContext).then(() => maintainDueClashSubscriptions({
       magpieDir,
       baseURL,
       client: _input?.client,
@@ -1127,7 +1137,7 @@ async function server(_input, options = {}) {
       probeConcurrency,
       ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
       ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
-    })
+    }))
       .catch(() => ({ refreshed: 0, rotated: 0 }))
       .finally(() => {
         clashMaintenancePromise = null;
@@ -1136,7 +1146,10 @@ async function server(_input, options = {}) {
   }
 
   if (magpieDir && options.disableClashScheduler !== true) {
+    await reconcileClashSubscriptionSync(clashSyncContext).catch(() => {});
+    if (readClashSubscriptions(magpieDir).some((sub) => sub.syncNeedsRefresh)) void triggerClashMaintenance();
     const clashTimer = setInterval(() => {
+      void pruneSubscriptionLogs(magpieDir).catch(() => {});
       if (readClashSubscriptions(magpieDir).length > 0) {
         void triggerClashMaintenance();
       }
@@ -1743,7 +1756,7 @@ async function server(_input, options = {}) {
               pluginProviderId: PROVIDER,
             });
             if (!imported.ok) return { type: "failed", error: imported.error };
-            return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
+            return { type: "success", key: imported.primary.auth.key, metadata: imported.primary.auth.metadata };
           },
         },
         {
@@ -1847,7 +1860,7 @@ async function server(_input, options = {}) {
               ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
             });
             if (!imported.ok) return { type: "failed", error: imported.error };
-            return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
+            return { type: "success", key: imported.primary.auth.key, metadata: imported.primary.auth.metadata };
           },
         },
         {
@@ -2059,7 +2072,7 @@ async function server(_input, options = {}) {
                 (item) => item.auth?.metadata?.clashSubId === inputs.subId,
               );
               if (!slot1) return { type: "failed", error: "轮转完成，但未找到该订阅的活跃槽位。" };
-              return { type: "success", key: "public", metadata: slot1.auth.metadata };
+              return { type: "success", key: slot1.auth.key, metadata: slot1.auth.metadata };
             }
             if (op === "refresh") {
               const ref = await refreshClashSubscriptions({
@@ -2082,7 +2095,7 @@ async function server(_input, options = {}) {
                 (item) => item.auth?.metadata?.clashSubId === inputs.subId,
               );
               if (!slot1) return { type: "failed", error: "刷新完成，但未找到该订阅的活跃槽位。" };
-              return { type: "success", key: "public", metadata: slot1.auth.metadata };
+              return { type: "success", key: slot1.auth.key, metadata: slot1.auth.metadata };
             }
             const updated = await updateClashSubscriptionSettings({
               magpieDir,
@@ -2103,7 +2116,7 @@ async function server(_input, options = {}) {
               ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
             });
             if (!updated.ok) return { type: "failed", error: updated.error };
-            return { type: "success", key: "public", metadata: updated.primary.auth.metadata };
+            return { type: "success", key: updated.primary.auth.key, metadata: updated.primary.auth.metadata };
           },
         },
 

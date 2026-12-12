@@ -21,6 +21,7 @@ import {
 } from "./clash-subscriptions.mjs";
 import { ZenFreePlugin } from "./index.mjs";
 import { readAccountProxies, readZenFreeAccounts, sameZenFreeAccount } from "./magpie-proxies.mjs";
+import { readClashSubscriptionSyncKey } from "./clash-sync.mjs";
 
 function makeMagpieDir(t, { settings } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "zen-free-clash-"));
@@ -491,11 +492,14 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   // settings.json global proxies must stay completely untouched!
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), initialSettings);
 
-  // plugin-auth.json must have exactly 2 fixed slots and ZERO secrets/tokens
+  // Display metadata never carries secrets; the source is carried only by
+  // slot 1's private key for Magpie's opt-in encrypted sign-in backup.
   const authRaw = readFileSync(join(dir, "plugin-auth.json"), "utf8");
   assert.ok(!authRaw.includes("supersecret"), "subscription token must not leak into plugin-auth.json");
   assert.ok(!authRaw.includes("sec1") && !authRaw.includes("sec2") && !authRaw.includes("sec3") && !authRaw.includes("sec4"));
   const accounts1 = readZenFreeAccounts(dir);
+  assert.match(readClashSubscriptionSyncKey(accounts1[0].auth.key).url, /token=supersecret/);
+  assert.ok(accounts1.every((account) => !JSON.stringify(account.auth.metadata).includes("supersecret")));
   assert.equal(accounts1.length, 2);
   assert.deepEqual(
     accounts1.map((a) => a.accountName).sort(),

@@ -17,6 +17,7 @@ import { accountHealth, coolingScopes, cooldownText, cooldownTextZh, readHealth 
 import { buildDoctorReport, doctorFindingText, formatDoctorReport } from "./doctor.mjs";
 import { accountTokenStats, channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
 import { captureBindings } from "./binding-history.mjs";
+import { readSubscriptionLogs } from "./subscription-logs.mjs";
 
 const DEFAULT_PORT = 34897;
 const run = promisify(execFile);
@@ -217,6 +218,31 @@ export function startZenPageService({ magpieDir, input = {}, options = {} }) {
         return void res.end(body);
       }
       if (url.pathname === "/api/ping") return json(res, 200, { ok: true });
+      if (url.pathname === "/api/subscription-logs" && req.method === "GET") {
+        const now = Date.now();
+        const entries = await readSubscriptionLogs(state.magpieDir, { now });
+        const action = url.searchParams.get("action") || "";
+        const status = url.searchParams.get("status") || "";
+        const subscriptionId = url.searchParams.get("subscriptionId") || "";
+        const query = String(url.searchParams.get("q") || "").trim().toLowerCase().slice(0, 500);
+        const filtered = entries.filter((entry) => {
+          if (action && entry.action !== action || status && entry.status !== status || subscriptionId && entry.subscriptionId !== subscriptionId) return false;
+          if (!query) return true;
+          return [entry.subscriptionName, entry.message, ...entry.changes.flatMap((change) => [change.accountName, change.fromNode, change.toNode, change.fromExitIp, change.toExitIp])]
+            .some((value) => String(value || "").toLowerCase().includes(query));
+        });
+        const pageSize = Math.min(100, Math.max(1, Math.trunc(Number(url.searchParams.get("pageSize"))) || 10));
+        const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+        const page = Math.min(pages, Math.max(1, Math.trunc(Number(url.searchParams.get("page"))) || 1));
+        return json(res, 200, {
+          entries: filtered.slice((page - 1) * pageSize, page * pageSize),
+          total: filtered.length,
+          allTotal: entries.length,
+          page, pageSize, pages,
+          retentionHours: 24,
+          updatedAt: now,
+        });
+      }
       if (url.pathname === "/api/usage" && req.method === "GET") {
         const dim = ["node", "exit"].includes(url.searchParams.get("dim")) ? url.searchParams.get("dim") : "all";
         const key = String(url.searchParams.get("key") || "");

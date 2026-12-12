@@ -23,6 +23,8 @@ import {
   withFileLock,
   writeJsonDurableWithBackup,
 } from "./magpie-proxies.mjs";
+import { appendSubscriptionLogs } from "./subscription-logs.mjs";
+import { clashSubscriptionSyncKey, mergeSyncedClashSubscriptions, portableClashSource } from "./clash-sync.mjs";
 
 const SUBSCRIPTIONS_FILE = "zen-free-subscriptions.json";
 const MAX_SUBSCRIPTION_BYTES = 8 << 20;
@@ -1274,11 +1276,47 @@ function subscriptionsFilePath(magpieDir) {
   return join(magpieDir, SUBSCRIPTIONS_FILE);
 }
 
-export function readClashSubscriptions(magpieDir) {
+function readStoredClashSubscriptions(magpieDir) {
   if (!magpieDir) return [];
   const { data } = readJsonFileForRead(subscriptionsFilePath(magpieDir));
   if (!data || !Array.isArray(data.subscriptions)) return [];
   return data.subscriptions.filter((item) => isObjectRecord(item) && typeof item.id === "string");
+}
+
+export function readClashSubscriptions(magpieDir) {
+  if (!magpieDir) return [];
+  const auth = readJsonFileForRead(join(magpieDir, "plugin-auth.json"));
+  return mergeSyncedClashSubscriptions(readStoredClashSubscriptions(magpieDir), readZenFreeAccounts(magpieDir), { authReadable: !!auth.data });
+}
+
+export async function reconcileClashSubscriptionSync({ magpieDir, client, isMagpieHost = false, currentSlot = "", pluginProviderId = "opencode-zen-free" }) {
+  if (!magpieDir) return;
+  const accounts = readZenFreeAccounts(magpieDir, pluginProviderId);
+  const subs = readClashSubscriptions(magpieDir);
+  const updates = [];
+  for (const sub of subs) {
+    const primary = accounts.find((account) => account.auth?.metadata?.clashSubId === sub.id && Number(account.auth.metadata.clashSlotIndex) === 1);
+    if (!primary || primary.auth.key !== "public") continue;
+    const key = clashSubscriptionSyncKey(sub);
+    updates.push({ slotKey: primary.slotKey, auth: { ...primary.auth, key } });
+  }
+  await persistExtraAccounts({ magpieDir, client, isMagpieHost, currentSlot, pluginProviderId, entries: updates });
+  const path = subscriptionsFilePath(magpieDir);
+  await withFileLock(`${path}.lock`, () => {
+    // Re-read after waiting on auth writes: an import or management action
+    // may have completed while its native account event was being handled.
+    const latest = readClashSubscriptions(magpieDir);
+    if (JSON.stringify(readStoredClashSubscriptions(magpieDir)) !== JSON.stringify(latest)) writeJsonDurableWithBackup(path, { version: 1, subscriptions: latest });
+  });
+}
+
+async function fetchSubscriptionRecord(sub, options = {}) {
+  try {
+    return await fetchClashSubscriptionSource(sub.url, options);
+  } catch (error) {
+    if (/^https?:\/\//i.test(sub.url) || !sub.portableSource) throw error;
+    return { source: sub.url, text: sub.portableSource, userinfoHeader: "", defaultTitle: sub.name || "Clash Sub", suggestedRefreshMin: 0 };
+  }
 }
 
 async function updateClashSubscriptionsFile(magpieDir, mutator) {
@@ -1664,6 +1702,9 @@ async function applySlotsToMagpie({
         clashExpire: sub.userinfo?.expire ?? 0,
       },
     });
+    if (slotIndex === 1) {
+      auth.key = clashSubscriptionSyncKey(sub);
+    }
 
     plan.push({
       status: match ? "updated" : "added",
@@ -1800,6 +1841,7 @@ export async function importOrUpdateClashSubscription({
   magpieDir,
   url,
   name = "",
+  portableSource = "",
   slotCount = DEFAULT_SLOT_COUNT,
   filter = "",
   rotateEveryMin = DEFAULT_ROTATE_EVERY_MIN,
@@ -1822,7 +1864,7 @@ export async function importOrUpdateClashSubscription({
 
   let fetched;
   try {
-    fetched = await fetchClashSubscriptionSource(url, { signal });
+    fetched = await fetchSubscriptionRecord({ url, name, portableSource }, { signal });
   } catch (error) {
     return { ok: false, error: `拉取 Clash 订阅失败：${error?.message || "网络错误"}` };
   }
@@ -1890,6 +1932,9 @@ export async function importOrUpdateClashSubscription({
     id: prevSub?.id ?? subId,
     name: finalName,
     url: fetched.source,
+    portableSource: /^https?:\/\//i.test(fetched.source) ? "" : portableClashSource(parsed.nodes),
+    configUpdatedAt: now,
+    syncReady: prevSub?.syncReady || false,
     filter: String(filter ?? "").trim(),
     slotCount: desiredSlots,
     rotateEveryMin: rotateMin,
@@ -2007,6 +2052,7 @@ export async function updateClashSubscriptionSettings({
     return importOrUpdateClashSubscription({
       magpieDir,
       url: sub.url,
+      portableSource: sub.portableSource || "",
       name: nextName,
       slotCount: nextSlotCount,
       filter: nextFilter,
@@ -2048,6 +2094,7 @@ export async function updateClashSubscriptionSettings({
   const updatedDraft = {
     ...sub,
     name: nextName,
+    configUpdatedAt: now,
     slotCount: nextSlotCount,
     filter: nextFilter,
     rotateEveryMin: nextRotateMin,
@@ -2139,7 +2186,80 @@ export async function deleteClashSubscription({
   };
 }
 
-export async function rotateClashSubscriptions({
+function slotLogChanges(before, after) {
+  const previous = new Map((before?.slots || []).map((slot) => [Number(slot.index), slot]));
+  const current = new Map((after?.slots || []).map((slot) => [Number(slot.index), slot]));
+  const changes = [];
+  for (const index of new Set([...previous.keys(), ...current.keys()])) {
+    const from = previous.get(index);
+    const to = current.get(index);
+    const fromStatus = from ? (isPausedSlot(from) ? "paused" : "active") : "";
+    const toStatus = to ? (isPausedSlot(to) ? "paused" : "active") : "";
+    if (from?.nodeName === to?.nodeName && from?.exitIp === to?.exitIp && fromStatus === toStatus) continue;
+    changes.push({
+      slotIndex: index,
+      accountName: to?.accountName || from?.accountName || "",
+      fromNode: from?.nodeName || "",
+      toNode: to?.nodeName || "",
+      fromExitIp: from?.exitIp || "",
+      toExitIp: to?.exitIp || "",
+      fromStatus,
+      toStatus,
+    });
+  }
+  return changes.sort((a, b) => a.slotIndex - b.slotIndex);
+}
+
+async function loggedClashOperation(action, options, operation) {
+  const { magpieDir, now = Date.now(), trigger = action === "poll" ? "auto" : "manual", subscriptionId = "" } = options;
+  const before = readClashSubscriptions(magpieDir);
+  const targets = subscriptionId ? before.filter((sub) => sub.id === subscriptionId) : before;
+  const started = Date.now();
+  let result;
+  try {
+    result = await operation({ ...options, now });
+  } catch (error) {
+    await appendSubscriptionLogs(magpieDir, [{
+      at: now, action, trigger, status: "error",
+      subscriptionId, subscriptionName: targets.length === 1 ? targets[0].name : "",
+      durationMs: Date.now() - started,
+      message: error?.message || String(error),
+    }], { now, subscriptions: before });
+    throw error;
+  }
+  const after = readClashSubscriptions(magpieDir);
+  const entries = action === "poll"
+    ? (targets.length ? [{
+        action, trigger, status: result.failed > 0 || result.retried > 0 || result.skipped > 0 ? "warning" : "success",
+        counts: { checked: targets.length, ...result },
+      }] : [])
+    : (result.details || []).map((detail) => {
+        const previous = before.find((sub) => sub.id === detail.id);
+        const current = after.find((sub) => sub.id === detail.id);
+        const retryErrors = action === "retry" && detail.retried > 0
+          ? (current?.slots || []).filter((slot) => isPausedSlot(slot) && slot.lastProbeAt === now).map((slot) => `${slot.accountName || `#${slot.index}`}: ${slot.lastError || "probe failed"}`).join("; ")
+          : "";
+        return {
+          action, trigger,
+          status: detail.ok === false ? "error" : action === "rotate" && !detail.rotated ? "skipped" : detail.retried > 0 || detail.pausedSlots > 0 ? "warning" : "success",
+          subscriptionId: detail.id, subscriptionName: detail.name,
+          counts: detail,
+          message: [detail.error || detail.note || retryErrors, ...(detail.probeErrors || [])].filter(Boolean).join("; "),
+          changes: slotLogChanges(previous, current),
+        };
+      });
+  if (result.ok === false && !entries.length && result.error) {
+    entries.push({ action, trigger, status: "error", subscriptionId, subscriptionName: targets[0]?.name || "", message: result.error });
+  }
+  await appendSubscriptionLogs(magpieDir, entries.map((entry) => ({ ...entry, at: now, durationMs: Date.now() - started })), { now, subscriptions: [...before, ...after] });
+  return result;
+}
+
+export function rotateClashSubscriptions(options = {}) {
+  return loggedClashOperation("rotate", options, rotateClashSubscriptionsImpl);
+}
+
+async function rotateClashSubscriptionsImpl({
   magpieDir,
   subscriptionId = "",
   client,
@@ -2237,7 +2357,11 @@ export async function rotateClashSubscriptions({
   };
 }
 
-export async function refreshClashSubscriptions({
+export function refreshClashSubscriptions(options = {}) {
+  return loggedClashOperation("refresh", options, refreshClashSubscriptionsImpl);
+}
+
+async function refreshClashSubscriptionsImpl({
   magpieDir,
   subscriptionId = "",
   baseURL = "https://opencode.ai/inference/v1",
@@ -2267,7 +2391,7 @@ export async function refreshClashSubscriptions({
 
   for (const sub of targets) {
     try {
-      const fetched = await fetchClashSubscriptionSource(sub.url, { signal });
+      const fetched = await fetchSubscriptionRecord(sub, { signal });
       const parsed = parseClashSubscription(fetched.text, {
         userinfoHeader: fetched.userinfoHeader,
       });
@@ -2284,6 +2408,7 @@ export async function refreshClashSubscriptions({
         .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999));
       const distinctNodes = dedupeNodesByExitIp(healthyNodes);
       const unhealthyNodes = probed.filter((n) => !n.healthy);
+      const probeErrors = unhealthyNodes.slice(0, 5).map((node) => `${node.name}: ${node.lastError || "probe failed"}`);
 
       if (healthyNodes.length === 0) {
         const errMsg = `刷新后无可用 HTTP/SOCKS5 节点（共检测 ${probed.length} 个）`;
@@ -2295,7 +2420,7 @@ export async function refreshClashSubscriptions({
           lastRefreshedAt: now,
           lastError: errMsg,
         });
-        details.push({ id: sub.id, name: sub.name, ok: false, healthyCount: 0, error: errMsg });
+        details.push({ id: sub.id, name: sub.name, ok: false, healthyCount: 0, probedCount: probed.length, error: errMsg, probeErrors });
         continue;
       }
 
@@ -2311,9 +2436,13 @@ export async function refreshClashSubscriptions({
         nextCursor,
         now,
       });
+      const nextPortableSource = /^https?:\/\//i.test(sub.url) ? "" : portableClashSource(parsed.nodes);
 
       const draftSub = {
         ...sub,
+        portableSource: nextPortableSource,
+        configUpdatedAt: nextPortableSource !== (sub.portableSource || "") ? now : (Number(sub.configUpdatedAt) || 0),
+        syncNeedsRefresh: false,
         userinfo: parsed.userinfo.total || parsed.userinfo.expire ? parsed.userinfo : sub.userinfo,
         skippedNonHttpCount: parsed.skippedNonHttpCount,
         totalParsedCount: parsed.totalParsedCount,
@@ -2350,6 +2479,7 @@ export async function refreshClashSubscriptions({
         pausedSlots: applied.slots.filter(isPausedSlot).length,
         removed: applied.removed,
         expire: draftSub.userinfo?.expire ?? 0,
+        probeErrors,
       });
     } catch (error) {
       const errMsg = error?.message || "刷新订阅失败";
@@ -2437,7 +2567,11 @@ async function resumePausedSlot({
 // Retry paused slots on their own backoff schedule. A pause is not deletion:
 // the slot keeps its index, name, key and node, so a success restores the same
 // account instead of reshuffling every other slot.
-export async function retryPausedClashSlots({
+export function retryPausedClashSlots(options = {}) {
+  return loggedClashOperation("retry", options, retryPausedClashSlotsImpl);
+}
+
+async function retryPausedClashSlotsImpl({
   magpieDir,
   subscriptionId = "",
   baseURL = "https://opencode.ai/inference/v1",
@@ -2550,7 +2684,11 @@ export async function retryPausedClashSlots({
   return { ok: true, resumed, retried, details };
 }
 
-export async function maintainDueClashSubscriptions({
+export function maintainDueClashSubscriptions(options = {}) {
+  return loggedClashOperation("poll", options, maintainDueClashSubscriptionsImpl);
+}
+
+async function maintainDueClashSubscriptionsImpl({
   magpieDir,
   baseURL = "https://opencode.ai/inference/v1",
   client,
@@ -2566,6 +2704,7 @@ export async function maintainDueClashSubscriptions({
   // Paused slots get their own retry schedule, independent of refresh/rotate:
   // a node that recovers between refreshes comes back without waiting hours.
   let retry = { resumed: 0, retried: 0 };
+  let failed = 0;
   try {
     retry = await retryPausedClashSlots({
       magpieDir,
@@ -2576,14 +2715,17 @@ export async function maintainDueClashSubscriptions({
       probeTimeoutMs,
       probeNode,
       dueOnly: true,
+      trigger: "auto",
       now,
     });
   } catch {
+    failed++;
     retry = { resumed: 0, retried: 0 };
   }
   const subs = readClashSubscriptions(magpieDir);
   let refreshed = 0;
   let rotated = 0;
+  let skipped = 0;
 
   for (const sub of subs) {
     const refreshMs = (Number(sub.refreshEveryMin) || 0) * 60_000;
@@ -2591,10 +2733,11 @@ export async function maintainDueClashSubscriptions({
     const lastRefresh = Number(sub.lastRefreshedAt) || 0;
     const lastRotate = Number(sub.lastRotatedAt) || 0;
 
-    if (refreshMs > 0 && now - lastRefresh >= refreshMs) {
+    if ((sub.syncNeedsRefresh && now - lastRefresh >= 60_000) || (refreshMs > 0 && now - lastRefresh >= refreshMs)) {
       const res = await refreshClashSubscriptions({
         magpieDir,
         subscriptionId: sub.id,
+        trigger: "auto",
         baseURL,
         client,
         isMagpieHost,
@@ -2606,20 +2749,23 @@ export async function maintainDueClashSubscriptions({
         now,
       });
       if (res.ok) refreshed++;
+      else failed++;
     } else if (rotateMs > 0 && now - lastRotate >= rotateMs) {
       const res = await rotateClashSubscriptions({
         magpieDir,
         subscriptionId: sub.id,
+        trigger: "auto",
         client,
         isMagpieHost,
         pluginProviderId,
         now,
       });
       if (res.ok && res.rotatedSlots > 0) rotated++;
+      else skipped++;
     }
   }
 
-  return { refreshed, rotated, resumed: retry.resumed || 0, retried: retry.retried || 0 };
+  return { refreshed, rotated, resumed: retry.resumed || 0, retried: retry.retried || 0, failed, skipped };
 }
 
 // ---- Magpie Usage / Expiry / Traffic Formatting ----

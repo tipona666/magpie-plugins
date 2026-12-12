@@ -26,6 +26,136 @@
   let currentUsage = null;
   let filteredRows = [];
   let page = 1;
+  let logPage = 1;
+  let logPages = 1;
+  let logRequest = 0;
+  let logSearchTimer = 0;
+
+  function logActionText(action) {
+    return ({ poll: say("Polling check", "轮询检查"), refresh: say("Refresh", "刷新订阅"), rotate: say("Rotate nodes", "轮转节点"), retry: say("Retry paused slots", "重试暂停槽位") })[action] || action;
+  }
+
+  function logStatusText(status) {
+    return ({ success: say("Success", "成功"), warning: say("Warning", "注意"), error: say("Failed", "失败"), skipped: say("Skipped", "跳过") })[status] || status;
+  }
+
+  function logSummary(entry) {
+    const c = entry.counts || {};
+    const parts = [];
+    if (entry.action === "poll" && c.checked !== undefined) {
+      parts.push(say(`Checked ${c.checked} subscriptions`, `已检查 ${c.checked} 个订阅`));
+      if (!c.refreshed && !c.rotated && !c.resumed && !c.retried && !c.failed && !c.skipped) parts.push(say("No operations due", "未到刷新、轮转或重试时间"));
+      else {
+        parts.push(say(`Refreshed ${c.refreshed || 0} · rotated ${c.rotated || 0} · resumed ${c.resumed || 0} · retry failures ${c.retried || 0}`, `刷新 ${c.refreshed || 0} · 轮转 ${c.rotated || 0} · 恢复槽位 ${c.resumed || 0} · 重试未通过 ${c.retried || 0}`));
+        if (c.failed) parts.push(say(`${c.failed} failures`, `失败 ${c.failed}`));
+        if (c.skipped) parts.push(say(`${c.skipped} subscriptions skipped`, `跳过 ${c.skipped} 个订阅`));
+      }
+    } else if (entry.action === "rotate" && c.rotated !== undefined) {
+      parts.push(say(`${c.rotated} slots updated · ${c.healthyCount || 0} healthy nodes · ${c.paused || 0} paused slots`, `轮转 ${c.rotated} 个槽位 · 可用节点 ${c.healthyCount || 0} · 暂停槽位 ${c.paused || 0}`));
+    } else if (entry.action === "refresh" && c.healthyCount !== undefined) {
+      parts.push(say(`Healthy nodes ${c.healthyCount}/${c.probedCount ?? c.healthyCount}`, `可用节点 ${c.healthyCount}/${c.probedCount ?? c.healthyCount}`));
+      if (c.distinctCount !== undefined) parts.push(say(`${c.distinctCount} distinct exits`, `独立出口 ${c.distinctCount}`));
+      if (c.activeSlots !== undefined) parts.push(say(`${c.activeSlots} active · ${c.pausedSlots || 0} paused slots`, `活跃槽位 ${c.activeSlots} · 暂停 ${c.pausedSlots || 0}`));
+    } else if (entry.action === "retry" && c.resumed !== undefined) {
+      parts.push(say(`${c.resumed} slots resumed · ${c.retried || 0} retry failures`, `恢复 ${c.resumed} 个槽位 · 重试未通过 ${c.retried || 0}`));
+    }
+    if (c.removed) parts.push(say(`${c.removed} accounts removed`, `裁剪 ${c.removed} 个账号`));
+    if (entry.message) parts.push(entry.message);
+    return parts.join("；") || "—";
+  }
+
+  function logChangeText(change) {
+    const parts = [`#${pad(change.slotIndex)} ${change.accountName || ""}`, `${change.fromNode || say("New", "新增")} → ${change.toNode || say("Removed", "移除")}`];
+    if (change.fromExitIp !== change.toExitIp && (change.fromExitIp || change.toExitIp)) parts.push(`${say("Exit", "出口")} ${change.fromExitIp || "—"} → ${change.toExitIp || "—"}`);
+    const status = (value) => value === "paused" ? say("paused", "暂停") : value === "active" ? say("active", "可用") : "—";
+    if (change.fromStatus !== change.toStatus) parts.push(`${status(change.fromStatus)} → ${status(change.toStatus)}`);
+    return parts.join(" · ");
+  }
+
+  function renderLogs(data) {
+    const expanded = new Set([...$("logs").querySelectorAll("details[open]")].map((el) => el.dataset.logId));
+    const entries = Array.isArray(data.entries) ? data.entries : [];
+    $("logs").replaceChildren(...entries.map((entry) => {
+      const row = document.createElement("tr");
+      const when = document.createElement("td");
+      when.className = "when";
+      const at = new Date(entry.at);
+      when.textContent = `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+      when.title = at.toLocaleString();
+      const sub = document.createElement("td");
+      sub.className = "subscription";
+      sub.textContent = entry.subscriptionName || say("All subscriptions", "全部订阅");
+      const action = document.createElement("td");
+      action.className = "operation";
+      action.textContent = logActionText(entry.action);
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `${entry.trigger === "auto" ? say("Automatic", "自动") : say("Manual", "手动")} · ${entry.durationMs || 0}ms`;
+      action.append(meta);
+      const result = document.createElement("td");
+      result.className = "result";
+      const badge = document.createElement("span");
+      badge.className = `log-status ${entry.status}`;
+      badge.textContent = logStatusText(entry.status);
+      result.append(badge);
+      const detail = document.createElement("td");
+      detail.className = "detail";
+      const message = document.createElement("div");
+      message.textContent = logSummary(entry);
+      detail.append(message);
+      if (entry.changes?.length) {
+        const changes = document.createElement("details");
+        changes.className = "log-changes";
+        changes.dataset.logId = entry.id;
+        changes.open = expanded.has(entry.id);
+        const summary = document.createElement("summary");
+        summary.textContent = say(`${entry.changes.length} node / slot changes`, `节点 / 槽位变更 ${entry.changes.length} 项`);
+        const list = document.createElement("ul");
+        for (const change of entry.changes) {
+          const item = document.createElement("li");
+          item.textContent = logChangeText(change);
+          list.append(item);
+        }
+        changes.append(summary, list);
+        detail.append(changes);
+      }
+      row.append(when, sub, action, result, detail);
+      return row;
+    }));
+    if (!entries.length) {
+      const row = document.createElement("tr");
+      const empty = document.createElement("td");
+      empty.className = "empty";
+      empty.colSpan = 5;
+      empty.textContent = data.allTotal
+        ? say("No logs match these filters", "没有符合筛选条件的日志")
+        : say("No subscription polling logs in the last 24 hours. Scheduled checks and manual refreshes or rotations will appear here.", "最近 24 小时暂无订阅轮询日志；定时检查或手动刷新、轮转后会显示。");
+      row.append(empty);
+      $("logs").append(row);
+    }
+    logPage = data.page || 1;
+    logPages = data.pages || 1;
+    $("logsMeta").textContent = say(`Last 24 hours · ${data.total || 0} logs`, `最近 24 小时 · ${data.total || 0} 条日志`);
+    $("logsPageInfo").textContent = say(`Page ${logPage} of ${logPages}`, `第 ${logPage} / ${logPages} 页`);
+    $("logsPrev").disabled = logPage <= 1;
+    $("logsNext").disabled = logPage >= logPages;
+    $("logsState").textContent = say("Only the last 24 hours are retained. Refreshes every 5 seconds.", "日志仅保留最近 24 小时，每 5 秒自动刷新。");
+  }
+
+  async function refreshLogs() {
+    const request = ++logRequest;
+    const params = new URLSearchParams({ page: String(logPage), pageSize: String(PAGE_SIZE) });
+    for (const [key, id] of [["action", "logAction"], ["status", "logStatus"], ["q", "logSearch"]]) {
+      const value = $(id).value.trim();
+      if (value) params.set(key, value);
+    }
+    try {
+      const data = await api(`api/subscription-logs?${params}`);
+      if (request === logRequest) renderLogs(data);
+    } catch (error) {
+      if (request === logRequest) $("logsState").textContent = `${say("Couldn't read logs", "读取日志失败")}: ${error.message}`;
+    }
+  }
 
   function fmt(n) {
     const v = Math.max(0, Number(n) || 0);
@@ -322,6 +452,19 @@
     $("proxyNone").textContent = say("Clear", "清空");
     $("syncCancel").textContent = say("Cancel", "取消");
     $("reportTitle").textContent = say("Health report", "体检报告");
+    $("logsTitle").textContent = say("Subscription polling logs", "订阅轮询日志");
+    $("logsMeta").textContent = say("Last 24 hours", "最近 24 小时");
+    $("logsState").textContent = say("Only the last 24 hours are retained. Refreshes every 5 seconds.", "日志仅保留最近 24 小时，每 5 秒自动刷新。");
+    $("logSearch").placeholder = say("Search subscription / node / failure reason…", "搜索订阅 / 节点 / 失败原因…");
+    $("logSearch").setAttribute("aria-label", say("Search subscription polling logs", "搜索订阅轮询日志"));
+    $("logAction").setAttribute("aria-label", say("Filter log operations", "筛选日志操作"));
+    $("logStatus").setAttribute("aria-label", say("Filter log results", "筛选日志结果"));
+    for (const option of $("logAction").options) option.textContent = option.value ? logActionText(option.value) : say("All operations", "全部操作");
+    for (const option of $("logStatus").options) option.textContent = option.value ? logStatusText(option.value) : say("All results", "全部结果");
+    $("logsRefresh").textContent = say("Refresh logs", "刷新日志");
+    for (const [id, en, cn] of [["thLogTime", "Time", "时间"], ["thLogSub", "Subscription", "订阅"], ["thLogAction", "Operation", "操作"], ["thLogStatus", "Result", "结果"], ["thLogDetail", "Details", "详情"]]) $(id).textContent = say(en, cn);
+    $("logsPrev").setAttribute("aria-label", say("Previous log page", "上一页日志"));
+    $("logsNext").setAttribute("aria-label", say("Next log page", "下一页日志"));
     for (const b of $("dimTabs").querySelectorAll("button")) {
       b.textContent = b.dataset.dim === "all" ? say("All", "全部") : b.dataset.dim === "node" ? say("Proxy node", "代理节点") : say("Exit IP", "出口 IP");
     }
@@ -526,13 +669,24 @@
   $("proxyDefault").onclick = () => { proxyRows.forEach((p) => { p.selected = !!p.defaultSelected; }); renderProxyList(); };
   $("proxyAll").onclick = () => { proxyRows.forEach((p) => { p.selected = true; }); renderProxyList(); };
   $("proxyNone").onclick = () => { proxyRows.forEach((p) => { p.selected = false; }); renderProxyList(); };
+  $("logsRefresh").onclick = async () => {
+    $("logsRefresh").disabled = true;
+    try { await refreshLogs(); } finally { $("logsRefresh").disabled = false; }
+  };
+  for (const id of ["logAction", "logStatus"]) $(id).onchange = () => { logPage = 1; refreshLogs(); };
+  $("logSearch").oninput = () => {
+    clearTimeout(logSearchTimer);
+    logSearchTimer = setTimeout(() => { logPage = 1; refreshLogs(); }, 200);
+  };
+  $("logsPrev").onclick = () => { if (logPage > 1) { logPage--; refreshLogs(); } };
+  $("logsNext").onclick = () => { if (logPage < logPages) { logPage++; refreshLogs(); } };
+  function refreshPage() { refresh(); refreshAccounts(); refreshLogs(); }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { if (timer) { clearInterval(timer); timer = 0; } }
-    else { refresh(); refreshAccounts(); if (!timer) timer = setInterval(() => { refresh(); refreshAccounts(); }, 5000); }
+    else { refreshPage(); if (!timer) timer = setInterval(refreshPage, 5000); }
   });
-  refresh();
-  refreshAccounts();
-  timer = setInterval(() => { refresh(); refreshAccounts(); }, 5000);
+  refreshPage();
+  timer = setInterval(refreshPage, 5000);
   if (q.get("action") === "sync") sync();
   else if (q.get("action") === "doctor") doctor();
 })();

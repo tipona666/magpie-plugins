@@ -129,6 +129,30 @@
   .modal-foot button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; }
   .modal-foot .primary { border-color: var(--accent); background: var(--accent); color: var(--accent-fg, #fff); }
   .page-summary { margin-left: 6px; }
+  .log-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  .log-tools input { flex: 1; min-width: 160px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: transparent; }
+  .log-tools select, .log-tools button { padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); color: var(--fg); font: inherit; }
+  .log-tools button:disabled { opacity: .5; cursor: default; }
+  .log-table-wrap { overflow-x: auto; }
+  .log-table { width: 100%; min-width: 620px; border-collapse: collapse; }
+  .log-table th, .log-table td { padding: 8px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-size: 11px; }
+  .log-table th { color: var(--muted); font-weight: 500; }
+  .log-table .when { width: 112px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .log-table .subscription { width: 140px; overflow-wrap: anywhere; }
+  .log-table .operation { width: 96px; }
+  .log-table .result { width: 58px; }
+  .log-table .detail { min-width: 220px; overflow-wrap: anywhere; }
+  .log-table .meta { color: var(--muted); font-size: 10px; margin-top: 2px; }
+  .log-table .empty { padding: 20px 8px; text-align: center; color: var(--muted); }
+  .log-status { display: inline-block; padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; white-space: nowrap; }
+  .log-status.success { color: light-dark(#237b43, #8bd8a6); }
+  .log-status.warning { color: light-dark(#946000, #f2b544); }
+  .log-status.error { color: light-dark(#bf3838, #f28b82); }
+  .log-status.skipped { color: var(--muted); }
+  .log-changes { margin-top: 5px; color: var(--fg2); }
+  .log-changes summary { cursor: pointer; color: var(--accent); }
+  .log-changes ul { margin: 5px 0 0; padding-left: 18px; }
+  .log-changes li + li { margin-top: 3px; }
   @media (max-width: 720px) {
     body { padding: 14px 12px 24px; }
     .card { padding: 12px; }
@@ -204,6 +228,32 @@
       <button type="button" id="nextPage" aria-label="Next page">›</button>
       <span id="pageInfo" class="page-summary"></span>
     </div>
+  </section>
+
+  <section class="card" aria-labelledby="logsTitle">
+    <div class="head"><b id="logsTitle">订阅轮询日志</b><span id="logsMeta">最近 24 小时</span></div>
+    <div class="log-tools">
+      <input id="logSearch" type="search" aria-label="搜索订阅轮询日志" placeholder="搜索订阅 / 节点 / 失败原因…">
+      <select id="logAction" aria-label="筛选日志操作">
+        <option value="">全部操作</option><option value="poll">轮询检查</option><option value="refresh">刷新订阅</option><option value="rotate">轮转节点</option><option value="retry">重试暂停槽位</option>
+      </select>
+      <select id="logStatus" aria-label="筛选日志结果">
+        <option value="">全部结果</option><option value="success">成功</option><option value="warning">注意</option><option value="error">失败</option><option value="skipped">跳过</option>
+      </select>
+      <button type="button" id="logsRefresh">刷新日志</button>
+    </div>
+    <div class="log-table-wrap">
+      <table class="log-table">
+        <thead><tr><th id="thLogTime" class="when">时间</th><th id="thLogSub" class="subscription">订阅</th><th id="thLogAction" class="operation">操作</th><th id="thLogStatus" class="result">结果</th><th id="thLogDetail" class="detail">详情</th></tr></thead>
+        <tbody id="logs"><tr><td class="empty" colspan="5">正在读取日志…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <button type="button" id="logsPrev" aria-label="上一页日志" disabled>‹</button>
+      <span id="logsPageInfo"></span>
+      <button type="button" id="logsNext" aria-label="下一页日志" disabled>›</button>
+    </div>
+    <p class="note" id="logsState" role="status" aria-live="polite">日志仅保留最近 24 小时，每 5 秒自动刷新。</p>
   </section>
 </div>
 <div class="modal-backdrop" id="syncModal" hidden>
