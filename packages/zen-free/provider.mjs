@@ -1115,7 +1115,12 @@ async function server(_input, options = {}) {
   const clashCheckIntervalMs =
     Number.isFinite(options.clashCheckIntervalMs) && options.clashCheckIntervalMs >= 1_000
       ? options.clashCheckIntervalMs
+      : 300_000;
+  const clashMaintenanceMinGapMs =
+    Number.isFinite(options.clashMaintenanceMinGapMs) && options.clashMaintenanceMinGapMs >= 1_000
+      ? options.clashMaintenanceMinGapMs
       : 60_000;
+  let lastClashMaintenanceAt = 0;
 
   let clashMaintenancePromise = null;
   const clashSyncContext = {
@@ -1125,8 +1130,13 @@ async function server(_input, options = {}) {
     currentSlot: typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "",
     pluginProviderId: PROVIDER,
   };
-  function triggerClashMaintenance() {
+  function triggerClashMaintenance(force = false) {
     if (!magpieDir || clashMaintenancePromise) return clashMaintenancePromise;
+    const now = Date.now();
+    if (!force && now - lastClashMaintenanceAt < clashMaintenanceMinGapMs) {
+      return Promise.resolve({ skipped: true });
+    }
+    lastClashMaintenanceAt = now;
     clashMaintenancePromise = reconcileClashSubscriptionSync(clashSyncContext).then(() => maintainDueClashSubscriptions({
       magpieDir,
       baseURL,
@@ -1147,7 +1157,7 @@ async function server(_input, options = {}) {
 
   if (magpieDir && options.disableClashScheduler !== true) {
     await reconcileClashSubscriptionSync(clashSyncContext).catch(() => {});
-    if (readClashSubscriptions(magpieDir).some((sub) => sub.syncNeedsRefresh)) void triggerClashMaintenance();
+    if (readClashSubscriptions(magpieDir).some((sub) => sub.syncNeedsRefresh)) void triggerClashMaintenance(true);
     const clashTimer = setInterval(() => {
       void pruneSubscriptionLogs(magpieDir).catch(() => {});
       if (readClashSubscriptions(magpieDir).length > 0) {
