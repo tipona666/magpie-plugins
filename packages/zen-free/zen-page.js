@@ -10,10 +10,7 @@
   } catch {}
   const base = String(service || `http://127.0.0.1:${Number(opts.port) || 34897}`).replace(/\/+$/, "");
   const lang = String(globalThis.magpie?.theme?.lang || "en");
-  // The sandboxed page knows the window's origin even though it cannot use
-  // it for fetch. Hand it to the service so row refresh can ask Magpie's own
-  // quota API instead of the gateway (whose address MAGPIE_ADDR names).
-  const params = new URLSearchParams({ lang, app: location.origin });
+  const params = new URLSearchParams({ lang });
   globalThis.magpie.onAction?.(({ id }) => { params.set("action", id); });
   await new Promise((r) => setTimeout(r, 120));
   location.replace(`${base}/?${params}`);
