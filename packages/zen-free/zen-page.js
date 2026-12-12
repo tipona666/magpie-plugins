@@ -1,12 +1,14 @@
-// OpenCode Zen Free's own Magpie window page. It asks the plugin's local
-// service for today's hourly token figures and for the two channel-level
-// operations; nothing here reaches a vendor or reads a credential.
+// OpenCode Zen Free's own Magpie window page. The frame is sandboxed with
+// connect-src 'none', so it asks the plugin's loopback service through hidden
+// frames: the service document posts its answer back with postMessage. Nothing
+// here reaches a vendor or reads a credential directly.
 (() => {
   const $ = (id) => document.getElementById(id);
   const pad = (n) => String(n).padStart(2, "0");
   let base = "";
   let lang = "en";
   let timer = 0;
+  let seq = 0;
 
   const zh = () => lang === "zh" || lang === "zh-TW";
   const say = (en, cn) => zh() ? cn : en;
@@ -21,15 +23,38 @@
     return `${d ? s.replace(/\.?0+$/, "") : s}M`;
   }
 
-  async function api(path, init = {}) {
-    const r = await fetch(`${base}${path}`, {
-      ...init,
-      ...(init.method === "POST" ? { headers: { "content-type": "application/json", ...(init.headers || {}) } } : {}),
+  function ask(path, params = {}) {
+    return new Promise((resolve, reject) => {
+      const nonce = `${Date.now()}-${++seq}`;
+      const url = new URL(`${base}${path}`, location.href);
+      for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+      url.searchParams.set("nonce", nonce);
+      const frame = document.createElement("iframe");
+      frame.hidden = true;
+      frame.style.display = "none";
+      frame.tabIndex = -1;
+      frame.src = url.href;
+      let done = false;
+      const finish = (error, value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(wait);
+        removeEventListener("message", onMessage);
+        frame.remove();
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const onMessage = (event) => {
+        const d = event.data;
+        if (!d || d.zenFreePage !== true || d.nonce !== nonce) return;
+        if (event.source !== frame.contentWindow) return;
+        if (d.ok === false) finish(new Error(d.error || d.message || "failed"));
+        else finish(null, d);
+      };
+      const wait = setTimeout(() => finish(new Error(say("Timed out", "请求超时"))), 15_000);
+      addEventListener("message", onMessage);
+      document.body.appendChild(frame);
     });
-    const type = r.headers.get("content-type") || "";
-    const body = type.includes("json") ? await r.json() : await r.text();
-    if (!r.ok) throw new Error(body?.error || body || `HTTP ${r.status}`);
-    return body;
   }
 
   function draw(d = {}) {
@@ -71,8 +96,8 @@
     $("sub").textContent = say("Today's tokens by local hour, with no guessed quota", "今日 Token 按本地小时统计，不估算总额度");
     $("chartTitle").textContent = say("Today's tokens", "今日 Token");
     $("note").textContent = say(
-      "From Magpie's usage.jsonl; only this account's actual use counts.",
-      "数据来自 Magpie 的 usage.jsonl；只统计每个账号当天实际用量。",
+      "From Magpie's usage.jsonl; only actual use counts.",
+      "数据来自 Magpie 的 usage.jsonl；只统计实际用量。",
     );
     $("sync").textContent = say("Sync Magpie proxies", "同步 Magpie 代理账号");
     $("doctor").textContent = say("Health report", "体检报告");
@@ -80,7 +105,8 @@
 
   async function refresh() {
     try {
-      draw(await api("/api/usage"));
+      const r = await ask("/api/page-data");
+      draw(r.data);
     } catch (error) {
       $("status").textContent = say("Couldn't read usage", "读取用量失败") + `: ${error.message}`;
     }
@@ -91,8 +117,8 @@
     b.disabled = true;
     $("status").textContent = say("Syncing…", "正在同步…");
     try {
-      const r = await api("/api/sync", { method: "POST", body: "{}" });
-      $("status").textContent = r.message || r.error || "";
+      const r = await ask("/api/sync-frame");
+      $("status").textContent = r.message || "";
       await refresh();
     } catch (error) {
       $("status").textContent = error.message;
@@ -106,7 +132,8 @@
     b.disabled = true;
     $("status").textContent = say("Reading local state…", "正在读取本地状态…");
     try {
-      $("report").textContent = await api(`/api/doctor?lang=${zh() ? "zh" : "en"}`);
+      const r = await ask("/api/doctor-frame", { lang: zh() ? "zh" : "en" });
+      $("report").textContent = r.text || "";
       $("status").textContent = "";
     } catch (error) {
       $("status").textContent = error.message;
@@ -122,7 +149,9 @@
     await globalThis.magpie.ready;
     globalThis.magpie.onTheme?.(words);
     const opts = await globalThis.magpie.options.get().catch(() => ({}));
-    base = globalThis.magpie.service || `http://127.0.0.1:${Number(opts.port) || 34897}`;
+    // In magpie web the bridge hands an absolute proxied address ending in a
+    // slash; in the desktop window it is empty and the loopback port is used.
+    base = String(globalThis.magpie.service || `http://127.0.0.1:${Number(opts.port) || 34897}`).replace(/\/+$/, "");
     words();
     $("sync").onclick = sync;
     $("doctor").onclick = doctor;
