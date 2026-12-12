@@ -237,7 +237,7 @@ test("names the project as OpenCode does: the stated folder, or its repository's
   assert.equal(projectID(join(bare, "sub")), sha1(`directory:${bare}`));
   const env = environment(join(bare, "sub"));
   assert.match(env, /Is directory a git repo: yes/);
-  assert.match(env, new RegExp(`Workspace root folder: ${bare}\\n`));
+  assert.ok(env.includes(`Workspace root folder: ${bare}\n`));
 });
 
 // A folder's name may hold a space (a Windows home "C:\Users\First Last").
@@ -254,7 +254,7 @@ test("a working directory with a space in its name is read whole", async (t) => 
   const body = chat("Be brief.");
   addEnvironment(body, "chat", spaced);
   assert.equal(statedDirectory(body, "chat"), spaced);
-  assert.match(body.messages[0].content, new RegExp(`Working directory: ${spaced}\n`));
+  assert.ok(body.messages[0].content.includes(`Working directory: ${spaced}\n`));
   // Codex's <cwd>, Kimi's backticks and Claude Code's line, each whole
   assert.equal(statedDirectory(chat(`<cwd>${spaced}</cwd>`), "chat"), spaced);
   assert.equal(statedDirectory(chat(`The current working directory is \`C:\\Users\\First Last\\app\`.`), "chat"), "C:\\Users\\First Last\\app");
@@ -273,7 +273,7 @@ test("a working directory with a space in its name is read whole", async (t) => 
   });
   await response.text();
   assert.equal(state.calls.at(-1).headers["x-opencode-project"], projectID(spaced));
-  assert.match(state.calls.at(-1).body.messages[0].content, new RegExp(`  Working directory: ${spaced}\n`));
+  assert.ok(state.calls.at(-1).body.messages[0].content.includes(`  Working directory: ${spaced}\n`));
 });
 
 // OpenCode's version is the one its own updater is told is latest; a
@@ -1090,7 +1090,8 @@ test("the environment block names a real directory, never a fixed placeholder", 
   assert.equal(line(text), home);
   assert.doesNotMatch(text, /unknown/);
   assert.match(text, /^Here is some useful information about the environment you are running in:\n<env>\n/);
-  assert.match(text, new RegExp(`Workspace root folder: ${home}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n  Prefer ${realpathSync(tmpdir())}/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\\n</env>$`));
+  assert.match(text, new RegExp(`Workspace root folder: ${home}\\n  Is directory a git repo: (yes|no)\\n  Platform: ${process.platform}\\n`));
+  assert.ok(text.endsWith(`  Prefer ${join(realpathSync(tmpdir()), "opencode")} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n</env>`));
   // Codex's <cwd> in its first user message
   text = added("responses", {
     instructions: "You are Codex.",

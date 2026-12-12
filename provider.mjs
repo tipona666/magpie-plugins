@@ -44,12 +44,16 @@ import {
   maintainDueClashSubscriptions,
   noteClashRequestFailure,
   readClashSubscriptions,
+  reconcileClashSubscriptionSync,
   refreshClashSubscriptions,
   rotateClashSubscriptions,
   summarizeClashSubscription,
   updateClashSubscriptionSettings,
 } from "./clash-subscriptions.mjs";
 import { readAccountTokenUsage, refreshTokenPanelData, tokenUsageWindows } from "./usage-stats.mjs";
+import { startZenPageService } from "./page-service.mjs";
+import { pruneSubscriptionLogs } from "./subscription-logs.mjs";
+import { readClashSubscriptionSyncKey } from "./clash-sync.mjs";
 import {
   accountHealth,
   cooldownText,
@@ -62,6 +66,14 @@ import {
 import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
+
+// The dashboard's service must listen as soon as the plugin host loads the
+// module: opening the page does not necessarily call any provider hook, so
+// waiting for server() left the page with no service after a host restart.
+// MAGPIE_EXE is set only by a real Magpie host, never by the unit tests.
+if (process.env.MAGPIE_ADDR && process.env.MAGPIE_EXE) {
+  startZenPageService({ magpieDir: process.cwd(), input: {}, options: {} });
+}
 
 // Zen's free models answer only at the inference API since mid-October
 // 2026: the same request OpenCode 1.19.0 sends answers 403 FreeTierError
@@ -265,7 +277,7 @@ function httpURL(value) {
 }
 
 function requirePublic(auth) {
-  if (auth?.type !== "api" || auth.key !== "public") {
+  if (auth?.type !== "api" || (auth.key !== "public" && !readClashSubscriptionSyncKey(auth.key))) {
     throw new Error(
       "OpenCode Zen Free uses the public credential. Enable its free access login method.",
     );
@@ -756,7 +768,16 @@ async function server(_input, options = {}) {
   const docsURL = httpURL(options.docsURL ?? DOCS);
   const magpieDir = resolveMagpieDir(_input, options);
   const isMagpieHost = Boolean(_input?.magpie);
-  const hasCardActions = _input?.magpie?.cardActions === true;
+  // Channel-level operations now live on the plugin's own page. Magpie can
+  // only attach auth.usage actions to an account card, which put them inside
+  // the first account and looked wrong for a provider-wide command.
+  const hasCardActions = false;
+
+  // The page has no RPC channel into the host; it calls the local service.
+  // MAGPIE_ADDR is only set in a real Magpie host, so tests never bind a port.
+  if (isMagpieHost && process.env.MAGPIE_ADDR) {
+    startZenPageService({ magpieDir, input: _input, options });
+  }
 
   function summarizeNames(items, max = 6) {
     const names = items.map((item) => item.name).filter(Boolean);
@@ -1097,9 +1118,16 @@ async function server(_input, options = {}) {
       : 60_000;
 
   let clashMaintenancePromise = null;
+  const clashSyncContext = {
+    magpieDir,
+    client: _input?.client,
+    isMagpieHost,
+    currentSlot: typeof _input?.magpie?.account === "function" ? _input.magpie.account(PROVIDER) : "",
+    pluginProviderId: PROVIDER,
+  };
   function triggerClashMaintenance() {
     if (!magpieDir || clashMaintenancePromise) return clashMaintenancePromise;
-    clashMaintenancePromise = maintainDueClashSubscriptions({
+    clashMaintenancePromise = reconcileClashSubscriptionSync(clashSyncContext).then(() => maintainDueClashSubscriptions({
       magpieDir,
       baseURL,
       client: _input?.client,
@@ -1109,7 +1137,7 @@ async function server(_input, options = {}) {
       probeConcurrency,
       ...(clashProbeNode ? { probeNode: clashProbeNode } : {}),
       ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
-    })
+    }))
       .catch(() => ({ refreshed: 0, rotated: 0 }))
       .finally(() => {
         clashMaintenancePromise = null;
@@ -1118,7 +1146,10 @@ async function server(_input, options = {}) {
   }
 
   if (magpieDir && options.disableClashScheduler !== true) {
+    await reconcileClashSubscriptionSync(clashSyncContext).catch(() => {});
+    if (readClashSubscriptions(magpieDir).some((sub) => sub.syncNeedsRefresh)) void triggerClashMaintenance();
     const clashTimer = setInterval(() => {
+      void pruneSubscriptionLogs(magpieDir).catch(() => {});
       if (readClashSubscriptions(magpieDir).length > 0) {
         void triggerClashMaintenance();
       }
@@ -1725,7 +1756,7 @@ async function server(_input, options = {}) {
               pluginProviderId: PROVIDER,
             });
             if (!imported.ok) return { type: "failed", error: imported.error };
-            return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
+            return { type: "success", key: imported.primary.auth.key, metadata: imported.primary.auth.metadata };
           },
         },
         {
@@ -1829,7 +1860,7 @@ async function server(_input, options = {}) {
               ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
             });
             if (!imported.ok) return { type: "failed", error: imported.error };
-            return { type: "success", key: "public", metadata: imported.primary.auth.metadata };
+            return { type: "success", key: imported.primary.auth.key, metadata: imported.primary.auth.metadata };
           },
         },
         {
@@ -2041,7 +2072,7 @@ async function server(_input, options = {}) {
                 (item) => item.auth?.metadata?.clashSubId === inputs.subId,
               );
               if (!slot1) return { type: "failed", error: "轮转完成，但未找到该订阅的活跃槽位。" };
-              return { type: "success", key: "public", metadata: slot1.auth.metadata };
+              return { type: "success", key: slot1.auth.key, metadata: slot1.auth.metadata };
             }
             if (op === "refresh") {
               const ref = await refreshClashSubscriptions({
@@ -2064,7 +2095,7 @@ async function server(_input, options = {}) {
                 (item) => item.auth?.metadata?.clashSubId === inputs.subId,
               );
               if (!slot1) return { type: "failed", error: "刷新完成，但未找到该订阅的活跃槽位。" };
-              return { type: "success", key: "public", metadata: slot1.auth.metadata };
+              return { type: "success", key: slot1.auth.key, metadata: slot1.auth.metadata };
             }
             const updated = await updateClashSubscriptionSettings({
               magpieDir,
@@ -2085,7 +2116,7 @@ async function server(_input, options = {}) {
               ...(clashExitIpProbe ? { exitIpProbe: clashExitIpProbe } : {}),
             });
             if (!updated.ok) return { type: "failed", error: updated.error };
-            return { type: "success", key: "public", metadata: updated.primary.auth.metadata };
+            return { type: "success", key: updated.primary.auth.key, metadata: updated.primary.auth.metadata };
           },
         },
 

@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenCode Zen Free</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: #222; --fg2: #555; --muted: #888; --faint: #999;
+    --line: rgba(128,128,128,.26); --accent: #4f8cff; --font: system-ui, sans-serif;
+    --pane: rgba(128,128,128,.06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px 20px 28px;
+    font: 12px/1.5 var(--font);
+    color: var(--fg); background: transparent;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .page-head h1 { font-size: 17px; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+  .page-head .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .head-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .head-actions button {
+    padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--pane); color: var(--fg);
+  }
+  .head-actions button:hover { border-color: var(--accent); }
+  .head-actions button:disabled { opacity: .5; cursor: default; }
+  .status { color: var(--muted); font-size: 11px; max-width: 520px; }
+  .report-card[hidden] { display: none; }
+  .report-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .stat { min-width: 84px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); }
+  .stat b { display: block; font-size: 15px; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: 10px; }
+  .report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }
+  .report-sub { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); }
+  .report-sub b { font-size: 11px; }
+  .report-sub .meta { color: var(--muted); font-size: 10px; margin-top: 4px; line-height: 1.6; }
+  .findings { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+  .findings li { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.5; }
+  .findings .badge { flex: none; min-width: 34px; text-align: center; padding: 1px 5px; border-radius: 5px; font-size: 9px; border: 1px solid var(--line); }
+  .findings .error .badge { color: #f28b82; border-color: rgba(242,139,130,.5); }
+  .findings .warn .badge { color: #f2b544; border-color: rgba(242,181,68,.5); }
+  .findings .info .badge { color: var(--muted); }
+  .findings .ok { color: var(--muted); }
+  .card { border: 1px solid var(--line); border-radius: 12px; background: var(--pane); padding: 14px 16px; margin-bottom: 12px; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .head b { font-size: 13px; font-weight: 650; }
+  .head span { color: var(--muted); font-size: 11px; }
+  .dim-pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .dims { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); }
+  .dims button { padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; }
+  .dims button.active { background: var(--accent); color: var(--accent-fg, #fff); }
+  .group-pick { max-width: 240px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); color: var(--fg); font-size: 10px; }
+  .group-pick[hidden] { display: none; }
+  .table-modes { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); }
+  .table-modes button { padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; }
+  .table-modes button.active { background: var(--accent); color: var(--accent-fg, #fff); }
+  .sum { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 12px; }
+  .sum b { font-size: 30px; font-weight: 650; letter-spacing: -.03em; line-height: 1.1; }
+  .sum span { color: var(--muted); font-size: 11px; }
+  .chart-wrap { position: relative; height: 168px; margin-top: 4px; border-bottom: 1px solid var(--line); }
+  .chart-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .chart-grid { stroke: var(--line); stroke-dasharray: 3 5; stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .chart-area { fill: var(--accent); opacity: .12; }
+  .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .chart-guide { stroke: var(--muted); stroke-dasharray: 3 4; stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0; }
+  .chart-dot { fill: var(--accent); stroke: var(--pane, transparent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; }
+  .chart-tooltip { position: absolute; left: 0; top: 0; transform: translate(-50%, -115%); padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--card, var(--pane)); color: var(--fg); font-size: 10px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; }
+  .chart-tooltip.on, .chart-guide.on, .chart-dot.on { opacity: 1; }
+  .axis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 6px; }
+  .axis span { font-size: 10px; color: var(--faint); }
+  .axis span:last-child { text-align: right; }
+  .chart-tip { min-height: 14px; margin-top: 4px; color: var(--muted); font-size: 10px; }
+  .note { margin: 8px 0 0; color: var(--faint); font-size: 10px; }
+  .acct-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 6px; }
+  .acct-tools input { flex: 1; max-width: 280px; font-size: 11px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); }
+  .acct-found { color: var(--muted); font-size: 11px; }
+  .acct-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .acct-table col.c-primary { width: 25%; }
+  .acct-table col.c-secondary { width: 20%; }
+  .acct-table col.c-today { width: 10%; }
+  .acct-table col.c-status { width: 15%; }
+  .acct-table col.c-accounts { width: 22%; }
+  .acct-table col.c-act { width: 8%; }
+  .acct-table.no-accounts col.c-primary { width: 32%; }
+  .acct-table.no-accounts col.c-secondary { width: 26%; }
+  .acct-table.no-accounts col.c-today { width: 13%; }
+  .acct-table.no-accounts col.c-status { width: 21%; }
+  .acct-table.no-accounts col.c-accounts { display: none; }
+  .acct-table.no-accounts col.c-act { width: 8%; }
+  .acct-table th, .acct-table td { padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.35; text-align: left; vertical-align: middle; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-table th { color: var(--muted); font-weight: 500; }
+  .acct-table .num { text-align: right; }
+  .acct-table .act { text-align: right; padding-right: 10px; }
+  .acct-table td.dim { color: var(--muted); }
+  .acct-table td.primary { font-weight: 600; }
+  .acct-table td.accounts { color: var(--muted); font-size: 10px; }
+  .acct-table td[title] { cursor: help; }
+  .acct-status.cooling { color: #d88; }
+  .acct-status.paused { color: #d66; }
+  .acct-refresh { width: 24px; height: 22px; padding: 0; line-height: 1; border: 1px solid var(--line); border-radius: 6px; background: transparent; }
+  .pager { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 10px; font-size: 11px; color: var(--muted); }
+  .pager button { min-width: 28px; height: 26px; padding: 0 7px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: inherit; }
+  .pager button:hover:not(:disabled) { border-color: var(--accent); }
+  .pager button:disabled { opacity: .35; cursor: default; }
+  .pager .active { border-color: var(--accent); background: var(--accent-soft, var(--pane)); color: var(--accent-fg, var(--fg)); }
+  .page-ellipsis { padding: 0 2px; }
+  .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.55); }
+  .modal-backdrop[hidden] { display: none; }
+  .modal { width: min(560px, 100%); max-height: min(80vh, 640px); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card, var(--pane)); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+  .modal-head, .modal-foot { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .modal-foot { border-bottom: 0; border-top: 1px solid var(--line); justify-content: flex-end; }
+  .modal-head b { font-size: 13px; }
+  .modal-note { margin: 0; padding: 10px 14px 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+  .proxy-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 14px; }
+  .proxy-tools button { padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; font-size: 10px; }
+  .proxy-tools span { color: var(--muted); font-size: 10px; margin-left: auto; }
+  .proxy-list { overflow: auto; padding: 0 14px 10px; }
+  .proxy-row { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 6px 4px; border-top: 1px solid var(--line); font-size: 11px; }
+  .proxy-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proxy-row .meta { color: var(--muted); font-size: 10px; }
+  .proxy-row .flag { color: var(--accent); font-size: 9px; margin-left: 4px; }
+  .modal-foot button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; }
+  .modal-foot .primary { border-color: var(--accent); background: var(--accent); color: var(--accent-fg, #fff); }
+  .page-summary { margin-left: 6px; }
+  .log-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  .log-tools input { flex: 1; min-width: 160px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: transparent; }
+  .log-tools select, .log-tools button { padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); color: var(--fg); font: inherit; }
+  .log-tools button:disabled { opacity: .5; cursor: default; }
+  .log-table-wrap { overflow-x: auto; }
+  .log-table { width: 100%; min-width: 620px; border-collapse: collapse; }
+  .log-table th, .log-table td { padding: 8px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-size: 11px; }
+  .log-table th { color: var(--muted); font-weight: 500; }
+  .log-table .when { width: 112px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .log-table .subscription { width: 140px; overflow-wrap: anywhere; }
+  .log-table .operation { width: 96px; }
+  .log-table .result { width: 58px; }
+  .log-table .detail { min-width: 220px; overflow-wrap: anywhere; }
+  .log-table .meta { color: var(--muted); font-size: 10px; margin-top: 2px; }
+  .log-table .empty { padding: 20px 8px; text-align: center; color: var(--muted); }
+  .log-status { display: inline-block; padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; white-space: nowrap; }
+  .log-status.success { color: light-dark(#237b43, #8bd8a6); }
+  .log-status.warning { color: light-dark(#946000, #f2b544); }
+  .log-status.error { color: light-dark(#bf3838, #f28b82); }
+  .log-status.skipped { color: var(--muted); }
+  .log-changes { margin-top: 5px; color: var(--fg2); }
+  .log-changes summary { cursor: pointer; color: var(--accent); }
+  .log-changes ul { margin: 5px 0 0; padding-left: 18px; }
+  .log-changes li + li { margin-top: 3px; }
+  @media (max-width: 720px) {
+    body { padding: 14px 12px 24px; }
+    .card { padding: 12px; }
+    .sum b { font-size: 26px; }
+    .chart-wrap { height: 132px; }
+    .head-actions button { padding: 6px 10px; }
+    .acct-table th, .acct-table td { padding: 5px 5px; font-size: 10px; }
+    .acct-tools input { max-width: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page-head">
+    <div>
+      <h1 id="title">Zen 用量面板</h1>
+      <div class="sub" id="sub">OpenCode Zen Free · 今日 Token 按本地小时统计</div>
+    </div>
+    <div class="head-actions">
+      <button type="button" id="sync">同步 Magpie 代理账号</button>
+      <button type="button" id="doctor">体检报告</button>
+      <span class="status" id="status"></span>
+    </div>
+  </header>
+  <section class="card report-card" id="reportCard" hidden>
+    <div class="head"><b id="reportTitle">体检报告</b><span id="reportAt"></span></div>
+    <div class="report-stats" id="reportStats"></div>
+    <div class="report-grid" id="reportSubs"></div>
+    <ul class="findings" id="reportFindings"></ul>
+  </section>
+
+  <section class="card">
+    <div class="head">
+      <b id="chartTitle">今日 Token</b>
+      <div class="dim-pick">
+        <div class="dims" id="dimTabs">
+          <button type="button" data-dim="all" class="active">全部</button>
+          <button type="button" data-dim="node">代理节点</button>
+          <button type="button" data-dim="exit">出口 IP</button>
+        </div>
+        <select class="group-pick" id="groupPick" hidden aria-label="选择节点或出口"></select>
+      </div>
+      <span id="day"></span>
+    </div>
+    <div class="sum"><b id="total">0M</b><span id="unit">tokens</span></div>
+    <div class="chart-wrap" id="chartWrap">
+      <svg class="chart-svg" id="chart" viewBox="0 0 1000 180" preserveAspectRatio="none" role="img"></svg>
+      <div class="chart-tooltip" id="chartTooltip"></div>
+    </div>
+    <div class="axis" id="axis"></div>
+    <div class="chart-tip" id="chartTip"></div>
+    <p class="note" id="note">数据来自 Magpie 的 usage.jsonl；每个账号只统计当天实际用量。</p>
+  </section>
+
+  <section class="card">
+    <div class="head"><b id="accountsTitle">节点用量</b><span id="accountCounts">账号 0 · 节点 0 · 限流 0 · 暂停 0 · 可用 0</span></div>
+    <div class="acct-tools">
+      <div class="table-modes" id="tableModes">
+        <button type="button" data-mode="node" class="active">节点聚合</button>
+        <button type="button" data-mode="exit">出口 IP 聚合</button>
+      </div>
+      <input id="acctSearch" type="search" placeholder="搜索节点 / 出口 / 账号 / 状态…">
+      <span class="acct-found" id="acctFound"></span>
+    </div>
+    <table class="acct-table">
+      <colgroup><col class="c-primary"><col class="c-secondary"><col class="c-today"><col class="c-status"><col class="c-accounts" id="colAccounts"><col class="c-act"></colgroup>
+      <thead><tr><th id="thPrimary">代理节点</th><th id="thSecondary">出口地址</th><th id="thToday" class="num">今日</th><th id="thStatus">状态</th><th id="thAccounts" colspan="1">账号（载体）</th><th></th></tr></thead>
+      <tbody id="accounts"></tbody>
+    </table>
+    <div class="pager">
+      <button type="button" id="prevPage" aria-label="Previous page">‹</button>
+      <span id="pageNumbers" class="page-numbers"></span>
+      <button type="button" id="nextPage" aria-label="Next page">›</button>
+      <span id="pageInfo" class="page-summary"></span>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="logsTitle">
+    <div class="head"><b id="logsTitle">订阅轮询日志</b><span id="logsMeta">最近 24 小时</span></div>
+    <div class="log-tools">
+      <input id="logSearch" type="search" aria-label="搜索订阅轮询日志" placeholder="搜索订阅 / 节点 / 失败原因…">
+      <select id="logAction" aria-label="筛选日志操作">
+        <option value="">全部操作</option><option value="poll">轮询检查</option><option value="refresh">刷新订阅</option><option value="rotate">轮转节点</option><option value="retry">重试暂停槽位</option>
+      </select>
+      <select id="logStatus" aria-label="筛选日志结果">
+        <option value="">全部结果</option><option value="success">成功</option><option value="warning">注意</option><option value="error">失败</option><option value="skipped">跳过</option>
+      </select>
+      <button type="button" id="logsRefresh">刷新日志</button>
+    </div>
+    <div class="log-table-wrap">
+      <table class="log-table">
+        <thead><tr><th id="thLogTime" class="when">时间</th><th id="thLogSub" class="subscription">订阅</th><th id="thLogAction" class="operation">操作</th><th id="thLogStatus" class="result">结果</th><th id="thLogDetail" class="detail">详情</th></tr></thead>
+        <tbody id="logs"><tr><td class="empty" colspan="5">正在读取日志…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <button type="button" id="logsPrev" aria-label="上一页日志" disabled>‹</button>
+      <span id="logsPageInfo"></span>
+      <button type="button" id="logsNext" aria-label="下一页日志" disabled>›</button>
+    </div>
+    <p class="note" id="logsState" role="status" aria-live="polite">日志仅保留最近 24 小时，每 5 秒自动刷新。</p>
+  </section>
+</div>
+<div class="modal-backdrop" id="syncModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
+    <div class="modal-head"><b id="syncTitle">同步 Magpie 代理账号</b><button type="button" id="syncClose">×</button></div>
+    <p class="modal-note" id="syncNote">默认只勾选按出口地址去重后的代理；同出口只保留一个账号。</p>
+    <div class="proxy-tools">
+      <button type="button" id="proxyDefault">仅去重代理</button>
+      <button type="button" id="proxyAll">全选</button>
+      <button type="button" id="proxyNone">清空</button>
+      <span id="proxyCount"></span>
+    </div>
+    <div class="proxy-list" id="proxyList"></div>
+    <div class="modal-foot">
+      <button type="button" id="syncCancel">取消</button>
+      <button type="button" id="syncConfirm" class="primary">确认同步</button>
+    </div>
+  </div>
+</div>
+<script src="zen-dashboard.js"></script>
+</body>
+</html>

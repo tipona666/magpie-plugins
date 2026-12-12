@@ -213,6 +213,14 @@ const FINDING_LABELS = {
   },
 };
 
+// One finding as a sentence, for the dashboard's structured report card.
+export function doctorFindingText(finding, lang = "en") {
+  const label = FINDING_LABELS[finding?.code];
+  const say = label?.[lang === "zh" ? "zh" : "en"];
+  if (typeof say === "function") return say(finding);
+  return lang === "zh" ? "发现异常" : "Finding";
+}
+
 // The same report in either language, one line per fact so a card or a terminal
 // keeps it readable.
 export function formatDoctorReport(report, lang = "en") {

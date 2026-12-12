@@ -678,6 +678,7 @@ export async function syncProxyAccounts({
   isMagpieHost = false,
   currentSlot = "",
   scope = "all",
+  proxyRefs = [],
   returnPrimary = false,
   pluginProviderId = "opencode-zen-free",
 }) {
@@ -688,7 +689,18 @@ export async function syncProxyAccounts({
     };
   }
   const { proxies } = readMagpieProxies(magpieDir);
-  const targets = selectBatchTargets(proxies, scope);
+  const picked = Array.isArray(proxyRefs) && proxyRefs.length > 0
+    ? proxies.filter((item) => proxyRefs.includes(item.ref) || proxyRefs.includes(item.id))
+    : null;
+  const targets = picked
+    ? picked.map((item) => ({
+        kind: "saved",
+        proxyId: item.id,
+        proxyRef: item.ref,
+        proxyName: item.name,
+        url: item.url,
+      }))
+    : selectBatchTargets(proxies, scope);
   if (targets.length === 0) {
     return {
       ok: false,

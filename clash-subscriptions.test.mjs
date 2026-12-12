@@ -21,6 +21,7 @@ import {
 } from "./clash-subscriptions.mjs";
 import { ZenFreePlugin } from "./index.mjs";
 import { readAccountProxies, readZenFreeAccounts, sameZenFreeAccount } from "./magpie-proxies.mjs";
+import { readClashSubscriptionSyncKey } from "./clash-sync.mjs";
 
 function makeMagpieDir(t, { settings } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "zen-free-clash-"));
@@ -491,11 +492,14 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   // settings.json global proxies must stay completely untouched!
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), initialSettings);
 
-  // plugin-auth.json must have exactly 2 fixed slots and ZERO secrets/tokens
+  // Display metadata never carries secrets; the source is carried only by
+  // slot 1's private key for Magpie's opt-in encrypted sign-in backup.
   const authRaw = readFileSync(join(dir, "plugin-auth.json"), "utf8");
   assert.ok(!authRaw.includes("supersecret"), "subscription token must not leak into plugin-auth.json");
   assert.ok(!authRaw.includes("sec1") && !authRaw.includes("sec2") && !authRaw.includes("sec3") && !authRaw.includes("sec4"));
   const accounts1 = readZenFreeAccounts(dir);
+  assert.match(readClashSubscriptionSyncKey(accounts1[0].auth.key).url, /token=supersecret/);
+  assert.ok(accounts1.every((account) => !JSON.stringify(account.auth.metadata).includes("supersecret")));
   assert.equal(accounts1.length, 2);
   assert.deepEqual(
     accounts1.map((a) => a.accountName).sort(),
@@ -507,7 +511,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.ok(initialPair[0] && initialPair[1]);
   assert.notEqual(initialPair[0], initialPair[1]);
 
-  // Usage card shows expiry (`until`), traffic window, balance, node name + latency, and subscription-scoped actions (including confirm delete)
+  // Usage card shows expiry (`until`), traffic window, balance, node name + latency; channel actions now live on the plugin page, not on cards
   const usage1 = await hooks.auth.usage(async () => accounts1[0].auth);
   assert.equal(usage1.until, new Date(futureExpire * 1000).toISOString());
   assert.match(usage1.plan, /住宅订阅A/);
@@ -516,14 +520,10 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
   assert.equal(usage1.windows.length, 1);
   assert.equal(usage1.windows[0].name, "订阅流量");
   assert.equal(usage1.windows[0].used, 30);
-  assert.deepEqual(
-    usage1.actions.map((a) => a.id),
-    ["rotate-clash", "refresh-clash", "remove-clash", "sync-proxies", "doctor"],
-  );
-  assert.match(usage1.actions[2].confirms.zh, /住宅订阅A/);
+  assert.equal(usage1.actions, undefined);
 
-  // A slot after the first carries no group-wide buttons: with 30+ rows the
-  // same menu under every account is noise.
+  // No account carries card actions any more: with 30+ rows the same menu
+  // under every account was noise, and channel commands belong on the page.
   const usage2 = await hooks.auth.usage(async () => accounts1[1].auth);
   assert.equal(usage2.actions, undefined);
 

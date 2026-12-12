@@ -10,6 +10,8 @@ import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { bindingAt } from "./binding-history.mjs";
+
 // usage.jsonl is append-only. The rows we need are at the end, so a large file
 // only needs its tail; 64 MiB covers a month of ordinary use and keeps a card
 // refresh from reading a multi-hundred-megabyte history.
@@ -92,7 +94,7 @@ export function formatM(value) {
 }
 
 function blankStats(accountName) {
-  return { accountName, today: zeroTotals(), hours: zeroHours() };
+  return { accountName, today: zeroTotals(), hours: zeroHours(), rows: [] };
 }
 
 function readTail(path, size) {
@@ -158,11 +160,12 @@ function readPeriod(magpieDir, provider, now) {
     const key = accountName.toLowerCase();
     let account = accounts.get(key);
     if (!account) {
-      account = { accountName, today: zeroTotals(), hours: zeroHours() };
+      account = { accountName, today: zeroTotals(), hours: zeroHours(), rows: [] };
       accounts.set(key, account);
     }
     addRow(account.today, row);
     addHour(account.hours, at, row);
+    account.rows.push({ at, total: rowTokens(row).total });
   }
 
   cache = { path, provider, at: now, accounts };
@@ -197,10 +200,20 @@ export function tokenUsageWindows(stats) {
   }];
 }
 
+// accountTokenStats lists each account Magpie saw today, with its tokens.
+// The service joins it with the saved sign-ins so accounts with no calls still
+// appear in the dashboard's unfurled detail list.
+export function accountTokenStats(magpieDir, { now = Date.now(), provider } = {}) {
+  if (!magpieDir || !provider) return [];
+  const accounts = readPeriod(magpieDir, provider, now);
+  if (!accounts) return [];
+  return [...accounts.values()].map((a) => ({ accountName: a.accountName, total: a.today.total }));
+}
+
 // channelTokenStats is the whole provider's day: a total and 24 local-hour
 // buckets. It is what the Usage page's panel draws, so the chart is a count of
 // tokens actually used, not a guess at an allowance.
-export function channelTokenStats(magpieDir, { now = Date.now(), provider } = {}) {
+export function channelTokenStats(magpieDir, { now = Date.now(), provider, dim = "all", key = "", history } = {}) {
   if (!magpieDir || !provider) return null;
   const accounts = readPeriod(magpieDir, provider, now);
   if (!accounts) return null;
@@ -210,7 +223,40 @@ export function channelTokenStats(magpieDir, { now = Date.now(), provider } = {}
     total += account.today.total;
     for (let h = 0; h < 24; h++) hours[h] += account.hours[h];
   }
-  return { day: dayKey(now), total, hours, accounts: accounts.size };
+  const out = { day: dayKey(now), total, hours, accounts: accounts.size, dim, key: String(key || "") };
+
+  // Attribute each row to the binding that was live when it was served. A
+  // missing snapshot (first run) falls back to the earliest known binding.
+  const groups = new Map();
+  for (const account of accounts.values()) {
+    for (const row of account.rows) {
+      if (!row.total) continue;
+      const binding = bindingAt(history, account.accountName, row.at);
+      const raw = dim === "exit" ? binding?.exitIp : binding?.node || binding?.proxy;
+      const groupKey = String(raw || (dim === "exit" ? "未知出口" : "未知节点"));
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = { key: groupKey, total: 0, hours: zeroHours(), accounts: new Set(), proxy: dim === "node" ? binding?.sub || "" : "" };
+        groups.set(groupKey, group);
+      }
+      group.total += row.total;
+      group.hours[new Date(row.at).getHours()] += row.total;
+      group.accounts.add(account.accountName);
+    }
+  }
+  out.groups = [...groups.values()]
+    .map((g) => ({ ...g, accounts: g.accounts.size, accountNames: [...g.accounts] }))
+    .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
+  if ((dim === "node" || dim === "exit") && key) {
+    const picked = out.groups.find((g) => g.key === key);
+    if (picked) {
+      out.total = picked.total;
+      out.hours = picked.hours;
+      out.accounts = picked.accounts;
+      out.focus = { key: picked.key, proxy: picked.proxy, accountNames: picked.accountNames };
+    }
+  }
+  return out;
 }
 
 // refreshTokenPanelData writes the panel's data script. The panel polls this
