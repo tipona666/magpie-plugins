@@ -36,6 +36,8 @@
   "keywords": ["opencode", "opencode-plugin", "zen", "free", "magpie", "multi-account", "proxy", "clash"],
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/tipona666/magpie-plugins", "directory": "packages/zen-free" },
+  "homepage": "https://github.com/tipona666/magpie-plugins/tree/main/packages/zen-free",
+  "bugs": { "url": "https://github.com/tipona666/magpie-plugins/issues" },
   "upstream": {
     "repository": "https://github.com/magpie-community/plugins",
     "directory": "packages/zen-free",
