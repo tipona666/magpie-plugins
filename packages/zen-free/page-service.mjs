@@ -3,8 +3,10 @@
 // redirects here; this document serves the chart and runs the two channel
 // operations. Nothing listens outside the machine, writes usage.jsonl or
 // exposes a proxy credential.
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,11 +18,12 @@ import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
 import { accountTokenStats, channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
 
 const DEFAULT_PORT = 34897;
+const run = promisify(execFile);
 const moduleDir = typeof import.meta.dir === "string" ? import.meta.dir : dirname(fileURLToPath(import.meta.url));
 
 // The host loads the plugin once, but a host can answer many hooks. Keep one
 // listener per host process; a host restart ends it with the process.
-const state = (globalThis.__zenFreePageService ??= { server: null, port: 0, started: false, appOrigin: "" });
+const state = (globalThis.__zenFreePageService ??= { server: null, port: 0, started: false });
 
 function headers() {
   return {
@@ -74,16 +77,6 @@ function text(res, status, value) {
 function portOf(value) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 && n < 65_536 ? n : DEFAULT_PORT;
-}
-
-// The plugin page passes the window origin when it redirects here: that is
-// the app API address for /api/usage/quotas/refresh. MAGPIE_ADDR is the
-// gateway, a different port, so it must not be used for this route.
-function magpieBase() {
-  const raw = String(state.appOrigin || process.env.MAGPIE_APP_ADDR || "http://127.0.0.1:3430");
-  const url = new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
-  if (url.hostname === "0.0.0.0" || url.hostname === "::") url.hostname = "127.0.0.1";
-  return url.origin;
 }
 
 function accountSummary(magpieDir, lang = "en") {
@@ -141,8 +134,6 @@ export function startZenPageService({ magpieDir, input, options = {} }) {
     }
     try {
       if (url.pathname === "/") {
-        const app = url.searchParams.get("app") || "";
-        if (/^https?:\/\/[^/]+/i.test(app)) state.appOrigin = new URL(app).origin;
         const body = readFileSync(join(moduleDir, "zen-dashboard.html"), "utf8");
         res.writeHead(200, { ...dashboardHeaders(), "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(body) });
         return void res.end(body);
@@ -166,10 +157,15 @@ export function startZenPageService({ magpieDir, input, options = {} }) {
         const user = String(url.searchParams.get("user") || "").trim();
         const known = accountSummary(magpieDir, "en").accounts.some((a) => a.user === user);
         if (!user || !known) return json(res, 400, { error: "unknown account" });
-        const target = `${magpieBase()}/api/usage/quotas/refresh?provider=${encodeURIComponent(PROVIDER)}&user=${encodeURIComponent(user)}`;
-        const r = await fetch(target, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-        const body = await r.text();
-        if (!r.ok) return json(res, 502, { error: body || `Magpie HTTP ${r.status}` });
+        // The app API needs a browser sign-in cookie the service cannot
+        // have; magpie's own CLI reads the same card without one.
+        const exe = process.env.MAGPIE_EXE || "magpie";
+        const { stderr } = await run(exe, ["quota", "refresh", PROVIDER, user, "--json"], {
+          timeout: 60_000,
+          windowsHide: true,
+          maxBuffer: 2 << 20,
+        });
+        if (stderr && /error:/i.test(stderr)) return json(res, 502, { error: stderr.trim().slice(-500) });
         return json(res, 200, { ok: true });
       }
       if (url.pathname === "/api/doctor" && req.method === "GET") {
