@@ -16,6 +16,7 @@
     "doctor.mjs",
     "usage-stats.mjs",
     "usage-panel.html",
+    "usage-panel.js",
     "usage-panel-data.js",
     "models.mjs",
     "stream.mjs",
