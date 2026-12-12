@@ -9,9 +9,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PROVIDER } from "./models.mjs";
-import { syncProxyAccounts } from "./magpie-proxies.mjs";
+import { authAccountScope, readZenFreeAccounts, syncProxyAccounts } from "./magpie-proxies.mjs";
+import { isPausedSlot, readClashSubscriptions } from "./clash-subscriptions.mjs";
+import { accountHealth, coolingScopes, cooldownText, cooldownTextZh, readHealth } from "./proxy-health.mjs";
 import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
-import { channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
+import { accountTokenStats, channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
 
 const DEFAULT_PORT = 34897;
 const moduleDir = typeof import.meta.dir === "string" ? import.meta.dir : dirname(fileURLToPath(import.meta.url));
@@ -74,6 +76,53 @@ function portOf(value) {
   return Number.isInteger(n) && n > 0 && n < 65_536 ? n : DEFAULT_PORT;
 }
 
+// The plugin host is told the gateway it belongs to. A CLI host may have no
+// gateway yet; the desktop default is only a fallback for the row refresh.
+function magpieBase() {
+  const raw = String(process.env.MAGPIE_ADDR || "127.0.0.1:3430");
+  const url = new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
+  if (url.hostname === "0.0.0.0" || url.hostname === "::") url.hostname = "127.0.0.1";
+  return url.origin;
+}
+
+function accountSummary(magpieDir, lang = "en") {
+  const now = Date.now();
+  const isZh = lang === "zh" || lang === "zh-TW";
+  const accounts = readZenFreeAccounts(magpieDir, PROVIDER);
+  const health = readHealth(magpieDir);
+  const cooling = new Set(coolingScopes(health, now).map((x) => String(x)));
+  const paused = new Set();
+  for (const sub of readClashSubscriptions(magpieDir)) {
+    for (const slot of sub.slots || []) if (isPausedSlot(slot) && slot.slotKey) paused.add(String(slot.slotKey));
+  }
+  const used = new Map(accountTokenStats(magpieDir, { now, provider: PROVIDER }).map((a) => [a.accountName.toLowerCase(), a.total]));
+  const rows = accounts.map((a) => {
+    const scope = authAccountScope(a.auth) || a.slotKey;
+    const entry = accountHealth(health, scope);
+    const isPaused = paused.has(String(scope)) || paused.has(String(a.slotKey));
+    const isCooling = cooling.has(String(scope)) || cooling.has(String(a.lowerName));
+    return {
+      name: a.accountName || a.slotKey,
+      slotKey: a.slotKey,
+      user: a.accountName,
+      today: used.get(a.lowerName) || 0,
+      status: isPaused ? "paused" : isCooling ? "cooling" : "available",
+      detail: isPaused
+        ? (isZh ? "已暂停" : "paused")
+        : isCooling
+          ? (isZh ? cooldownTextZh(entry, now) : cooldownText(entry, now))
+          : (isZh ? "可用" : "available"),
+    };
+  });
+  return {
+    total: rows.length,
+    cooling: rows.filter((r) => r.status === "cooling").length,
+    paused: rows.filter((r) => r.status === "paused").length,
+    available: rows.filter((r) => r.status === "available").length,
+    accounts: rows,
+  };
+}
+
 export function pageServicePort(options = {}) {
   return portOf(options?.port ?? DEFAULT_PORT);
 }
@@ -105,6 +154,20 @@ export function startZenPageService({ magpieDir, input, options = {} }) {
         refreshTokenPanelData(magpieDir, { provider: PROVIDER });
         const stats = channelTokenStats(magpieDir, { provider: PROVIDER });
         return json(res, 200, stats ?? { day: "", total: 0, hours: new Array(24).fill(0), accounts: 0 });
+      }
+      if (url.pathname === "/api/accounts" && req.method === "GET") {
+        const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
+        return json(res, 200, accountSummary(magpieDir, lang));
+      }
+      if (url.pathname === "/api/refresh" && req.method === "POST") {
+        const user = String(url.searchParams.get("user") || "").trim();
+        const known = accountSummary(magpieDir, "en").accounts.some((a) => a.user === user);
+        if (!user || !known) return json(res, 400, { error: "unknown account" });
+        const target = `${magpieBase()}/api/usage/quotas/refresh?provider=${encodeURIComponent(PROVIDER)}&user=${encodeURIComponent(user)}`;
+        const r = await fetch(target, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+        const body = await r.text();
+        if (!r.ok) return json(res, 502, { error: body || `Magpie HTTP ${r.status}` });
+        return json(res, 200, { ok: true });
       }
       if (url.pathname === "/api/doctor" && req.method === "GET") {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";

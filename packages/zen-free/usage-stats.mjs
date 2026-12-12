@@ -197,6 +197,16 @@ export function tokenUsageWindows(stats) {
   }];
 }
 
+// accountTokenStats lists each account Magpie saw today, with its tokens.
+// The service joins it with the saved sign-ins so accounts with no calls still
+// appear in the dashboard's unfurled detail list.
+export function accountTokenStats(magpieDir, { now = Date.now(), provider } = {}) {
+  if (!magpieDir || !provider) return [];
+  const accounts = readPeriod(magpieDir, provider, now);
+  if (!accounts) return [];
+  return [...accounts.values()].map((a) => ({ accountName: a.accountName, total: a.today.total }));
+}
+
 // channelTokenStats is the whole provider's day: a total and 24 local-hour
 // buckets. It is what the Usage page's panel draws, so the chart is a count of
 // tokens actually used, not a guess at an allowance.

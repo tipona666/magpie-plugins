@@ -57,7 +57,57 @@
     $("accounts").textContent = d.accounts ? say(`· ${d.accounts} accounts`, `· ${d.accounts} 个账号`) : "";
   }
 
+  function drawAccounts(d = {}) {
+    const rows = Array.isArray(d.accounts) ? d.accounts : [];
+    $("accountCounts").textContent = zh
+      ? `账号 ${d.total ?? rows.length} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
+      : `${d.total ?? rows.length} accounts · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
+    $("accounts").replaceChildren(...rows.map((a) => {
+      const row = document.createElement("div");
+      row.className = "acct-row";
+      const name = document.createElement("span");
+      name.className = "acct-name";
+      name.textContent = a.name || a.slotKey || "";
+      name.title = name.textContent;
+      const mid = document.createElement("span");
+      mid.className = "acct-mid";
+      mid.textContent = fmt(a.today);
+      const status = document.createElement("span");
+      status.className = `acct-status ${a.status || ""}`;
+      status.textContent = a.detail || "";
+      status.title = status.textContent;
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "acct-refresh";
+      refresh.textContent = "↻";
+      refresh.title = say("Refresh this account", "刷新此账号");
+      refresh.onclick = async () => {
+        refresh.disabled = true;
+        try {
+          const r = await api(`api/refresh?user=${encodeURIComponent(a.user || a.name)}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+          if (r.error) throw new Error(r.error);
+          await Promise.all([refreshAccounts(), refresh()]);
+        } catch (error) {
+          $("status").textContent = error.message;
+        } finally {
+          refresh.disabled = false;
+        }
+      };
+      row.append(name, mid, status, refresh);
+      return row;
+    }));
+  }
+
+  async function refreshAccounts() {
+    try {
+      drawAccounts(await api(`api/accounts?lang=${zh ? "zh" : "en"}`));
+    } catch (error) {
+      $("status").textContent = say("Couldn't read accounts", "读取账号失败") + `: ${error.message}`;
+    }
+  }
+
   function words() {
+    $("accountsTitle").textContent = say("Channel accounts", "渠道账号");
     $("sub").textContent = say("Today's tokens by local hour, with no guessed quota", "今日 Token 按本地小时统计，不估算总额度");
     $("chartTitle").textContent = say("Today's tokens", "今日 Token");
     $("note").textContent = say("From Magpie's usage.jsonl; only actual use counts.", "数据来自 Magpie 的 usage.jsonl；只统计实际用量。");
@@ -80,7 +130,7 @@
     try {
       const r = await api("api/sync", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       $("status").textContent = r.message || r.error || "";
-      await refresh();
+      await Promise.all([refresh(), refreshAccounts()]);
     } catch (error) {
       $("status").textContent = error.message;
     } finally {
@@ -110,7 +160,8 @@
     else { refresh(); if (!timer) timer = setInterval(refresh, 5000); }
   });
   refresh();
-  timer = setInterval(refresh, 5000);
+  refreshAccounts();
+  timer = setInterval(() => { refresh(); refreshAccounts(); }, 5000);
   if (q.get("action") === "sync") sync();
   else if (q.get("action") === "doctor") doctor();
 })();
