@@ -2,26 +2,34 @@
 //
 // The plugin does not proxy these requests itself, so the only local record of
 // what an account served is Magpie's own usage.jsonl. We read it without
-// writing anything, count each account's and model's tokens for today, and
-// keep the last 30 days beside them as the reference the card's summary shows.
-// Prompts and responses are never part of the log and are never read here.
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { join } from "node:path";
+// writing anything back to that log, count each account's tokens for today and
+// the channel's tokens per local hour, and hand the figures to the account
+// cards and the Usage page's hourly panel. Prompts and responses are never
+// part of the log and are never read here.
+import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // usage.jsonl is append-only. The rows we need are at the end, so a large file
 // only needs its tail; 64 MiB covers a month of ordinary use and keeps a card
 // refresh from reading a multi-hundred-megabyte history.
 const TAIL_BYTES = 64 * 1024 * 1024;
 const CACHE_MS = 15_000;
-// "Today" is compared with the same account and model over this many local
-// days. Magpie's All-accounts strip adds counted windows of one name and unit,
-// so this is what makes the strip a channel total instead of a text-only row.
-const PERIOD_DAYS = 30;
+// The Usage page's panel loads this file as an ordinary script from the
+// plugin's folder. It is data, never imported by the plugin host, so writing
+// it does not restart the host the way editing a loaded module would.
+const moduleDir = typeof import.meta.dir === "string" ? import.meta.dir : dirname(fileURLToPath(import.meta.url));
+const PANEL_DATA_FILE = join(moduleDir, "usage-panel-data.js");
+const PANEL_WRITE_MS = 10_000;
 
 let cache;
+let panelWrittenAt = 0;
+let panelWrittenDay = "";
 
 export function clearUsageStatsCache() {
   cache = undefined;
+  panelWrittenAt = 0;
+  panelWrittenDay = "";
 }
 
 function pad2(n) {
@@ -50,30 +58,47 @@ function zeroTotals() {
   return { in: 0, out: 0, cache: 0, total: 0 };
 }
 
-function addRow(totals, row) {
+function zeroHours() {
+  return new Array(24).fill(0);
+}
+
+function rowTokens(row) {
   const inTok = tokens(row.in);
   const outTok = tokens(row.out);
   const cache = tokens(row.cache_read) + tokens(row.cache_write);
-  const total = inTok + outTok + cache;
-  if (!total) return false;
-  totals.in += inTok;
-  totals.out += outTok;
-  totals.cache += cache;
-  totals.total += total;
+  return { inTok, outTok, cache, total: inTok + outTok + cache };
+}
+
+function addRow(totals, row) {
+  const n = rowTokens(row);
+  if (!n.total) return false;
+  totals.in += n.inTok;
+  totals.out += n.outTok;
+  totals.cache += n.cache;
+  totals.total += n.total;
   return true;
 }
 
-function modelLabel(value) {
-  return String(value || "unknown").replace(/-free$/i, "").trim() || "unknown";
+function addHour(hours, at, row) {
+  const n = rowTokens(row);
+  if (n.total > 0) hours[new Date(at).getHours()] += n.total;
+}
+
+// Every token figure a card or the panel shows is in millions, as the user
+// asked: the vendor gives no allowance we could divide by, so there is no
+// percentage to read.
+export function formatM(value) {
+  const n = Math.max(0, Number(value) || 0);
+  if (!n) return "0M";
+  const m = n / 1_000_000;
+  if (m < 0.001) return "<0.001M";
+  const digits = m < 1 ? 3 : m < 10 ? 2 : m < 100 ? 1 : 0;
+  const shown = m.toFixed(digits);
+  return `${digits ? shown.replace(/\.?0+$/, "") : shown}M`;
 }
 
 function blankStats(accountName) {
-  return {
-    accountName,
-    today: zeroTotals(),
-    days: zeroTotals(),
-    models: [],
-  };
+  return { accountName, today: zeroTotals(), hours: zeroHours() };
 }
 
 function readTail(path, size) {
@@ -103,7 +128,6 @@ function readPeriod(magpieDir, provider, now) {
     cache &&
     cache.path === path &&
     cache.provider === provider &&
-    cache.days === PERIOD_DAYS &&
     now - cache.at >= 0 &&
     now - cache.at < CACHE_MS
   ) {
@@ -111,11 +135,8 @@ function readPeriod(magpieDir, provider, now) {
   }
 
   const today = dayKey(now);
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - (PERIOD_DAYS - 1));
-  const firstDay = dayKey(start.getTime());
-
+  // Only today's rows are needed now; the old 30-day "reference" was an
+  // estimate of a limit Zen never publishes and has been removed.
   const accounts = new Map();
   let text;
   try {
@@ -137,50 +158,27 @@ function readPeriod(magpieDir, provider, now) {
     const at = Date.parse(row.t);
     if (!Number.isFinite(at)) continue;
     const day = dayKey(at);
-    // The log is append-only, but a clock can put a row a little ahead; only a
-    // local day inside the window counts.
-    if (!day || day < firstDay || day > today) continue;
+    // A clock can put a row a little ahead; only this local day counts.
+    if (day !== today) continue;
 
     const key = accountName.toLowerCase();
     let account = accounts.get(key);
     if (!account) {
-      account = {
-        accountName,
-        today: zeroTotals(),
-        days: zeroTotals(),
-        models: new Map(),
-      };
+      account = { accountName, today: zeroTotals(), hours: zeroHours() };
       accounts.set(key, account);
     }
-
-    const label = modelLabel(row.model || row.served);
-    let model = account.models.get(label);
-    if (!model) {
-      model = { name: label, today: zeroTotals(), days: zeroTotals() };
-      account.models.set(label, model);
-    }
-
-    // A row with no tokens is not a call Magpie counted; it also must not
-    // create an empty model row in a card.
-    if (day === today) addRow(account.today, row);
-    addRow(account.days, row);
-    if (day === today) addRow(model.today, row);
-    addRow(model.days, row);
+    addRow(account.today, row);
+    addHour(account.hours, at, row);
   }
 
-  for (const account of accounts.values()) {
-    account.models = [...account.models.values()]
-      .filter((model) => model.days.total > 0)
-      .sort((a, b) => b.today.total - a.today.total || b.days.total - a.days.total || a.name.localeCompare(b.name));
-  }
-  cache = { path, provider, days: PERIOD_DAYS, at: now, accounts };
+  cache = { path, provider, at: now, accounts };
   return accounts;
 }
 
-// readAccountTokenUsage returns one account's figures for today and the last
-// 30 local days, or null when Magpie keeps no usage log here. An account that
-// made no calls today is still returned with zeroes, so the card can say "0"
-// rather than silently hiding the row.
+// readAccountTokenUsage returns one account's tokens for today, plus the
+// channel's hourly shape, or null when Magpie keeps no usage log here. An
+// account that made no calls today is still returned with zeroes, so the card
+// can say "0M" rather than silently hiding the row.
 export function readAccountTokenUsage(magpieDir, accountName, { now = Date.now(), provider } = {}) {
   const name = String(accountName ?? "").trim();
   if (!magpieDir || !name || !provider) return null;
@@ -189,39 +187,54 @@ export function readAccountTokenUsage(magpieDir, accountName, { now = Date.now()
   return accounts.get(name.toLowerCase()) ?? blankStats(name);
 }
 
-// tokenUsageWindows makes the card rows. One account has one counted row:
-// today's tokens as its amount and the account's last-30-days tokens as its
-// limit. Magpie draws the count and bar, and its All-accounts strip adds those
-// amounts and limits over the provider's accounts, so the strip is the
-// channel's total. Today's count is not written as a text row: mergeQuotas
-// leaves text rows out of the summary.
+// tokenUsageWindows makes the card's one row per account: today's tokens in
+// millions, with no amount/limit/used fields. Magpie shows a text row's
+// display as-is, so no cap, percentage or bar can be invented. `aside` keeps
+// it out of routing; `resetsAt` only labels the local day's end.
 export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
   if (!stats) return [];
-  const today = stats.today?.total ?? 0;
-  const days = Math.max(stats.days?.total ?? 0, today);
-  if (days <= 0) {
-    // No history at all: a text row keeps Magpie from inventing a 0 / 0 bar.
-    return [
-      {
-        name: "Today",
-        text: "tokens",
-        display: "0 tokens · in 0 / out 0",
-        resetsAt: nextMidnight(now),
-      },
-    ];
-  }
-  // One account, one usage figure: today's tokens for the whole account.
-  // Naming it "Today" keeps the count from reading as a quota that resets;
-  // the reference is the account's last 30 days, today included. A zero today
-  // stays a counted row, so the all-accounts total remains visible after
-  // midnight instead of disappearing with every account's text row.
   return [{
     name: "Today",
-    amount: today,
-    limit: days,
-    unit: "tokens",
-    // This is a usage figure, not a vendor allowance: keep it out of routing
-    // and account caps, while mergeQuotas still adds it for the summary.
+    text: "tokens",
+    display: `${formatM(stats.today?.total ?? 0)} tokens`,
+    resetsAt: nextMidnight(now),
     aside: true,
   }];
+}
+
+// channelTokenStats is the whole provider's day: a total and 24 local-hour
+// buckets. It is what the Usage page's panel draws, so the chart is a count of
+// tokens actually used, not a guess at an allowance.
+export function channelTokenStats(magpieDir, { now = Date.now(), provider } = {}) {
+  if (!magpieDir || !provider) return null;
+  const accounts = readPeriod(magpieDir, provider, now);
+  if (!accounts) return null;
+  const hours = zeroHours();
+  let total = 0;
+  for (const account of accounts.values()) {
+    total += account.today.total;
+    for (let h = 0; h < 24; h++) hours[h] += account.hours[h];
+  }
+  return { day: dayKey(now), total, hours, accounts: accounts.size };
+}
+
+// refreshTokenPanelData writes the panel's data script. The panel polls this
+// file while it is visible, so a new card read (or the next page open) is
+// enough to show the latest hourly figures. Nothing is sent over the network.
+export function refreshTokenPanelData(magpieDir, { now = Date.now(), provider } = {}) {
+  const day = dayKey(now);
+  if (panelWrittenDay === day && now - panelWrittenAt < PANEL_WRITE_MS) return false;
+  const stats = channelTokenStats(magpieDir, { now, provider });
+  const payload = stats ?? { day, total: 0, hours: zeroHours(), accounts: 0 };
+  try {
+    writeFileSync(
+      PANEL_DATA_FILE,
+      `window.__zenFreeTokenPanel=${JSON.stringify({ ...payload, at: new Date(now).toISOString() })};\n`,
+    );
+  } catch {
+    return false;
+  }
+  panelWrittenAt = now;
+  panelWrittenDay = day;
+  return true;
 }
