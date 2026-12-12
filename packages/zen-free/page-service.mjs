@@ -16,6 +16,7 @@ import { isPausedSlot, readClashSubscriptions } from "./clash-subscriptions.mjs"
 import { accountHealth, coolingScopes, cooldownText, cooldownTextZh, readHealth } from "./proxy-health.mjs";
 import { buildDoctorReport, doctorFindingText, formatDoctorReport } from "./doctor.mjs";
 import { accountTokenStats, channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
+import { captureBindings } from "./binding-history.mjs";
 
 const DEFAULT_PORT = 34897;
 const run = promisify(execFile);
@@ -217,9 +218,12 @@ export function startZenPageService({ magpieDir, input = {}, options = {} }) {
       }
       if (url.pathname === "/api/ping") return json(res, 200, { ok: true });
       if (url.pathname === "/api/usage" && req.method === "GET") {
+        const dim = ["node", "exit"].includes(url.searchParams.get("dim")) ? url.searchParams.get("dim") : "all";
+        const key = String(url.searchParams.get("key") || "");
         refreshTokenPanelData(state.magpieDir, { provider: PROVIDER });
-        const stats = channelTokenStats(state.magpieDir, { provider: PROVIDER });
-        return json(res, 200, stats ?? { day: "", total: 0, hours: new Array(24).fill(0), accounts: 0 });
+        const history = captureBindings(state.magpieDir);
+        const stats = channelTokenStats(state.magpieDir, { provider: PROVIDER, dim, key, history });
+        return json(res, 200, stats ?? { day: "", total: 0, hours: new Array(24).fill(0), accounts: 0, dim, key, groups: [] });
       }
       if (url.pathname === "/api/proxies" && req.method === "GET") {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";

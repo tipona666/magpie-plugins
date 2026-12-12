@@ -1,7 +1,7 @@
 {
   "name": "@tipona666/opencode-zen-free-auth",
-  "version": "0.18.0",
-  "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行，单位 M）、专属页面渠道摘要/分页检索账号明细/小时趋势图/按出口去重确认同步/结构化体检）",
+  "version": "0.19.0",
+  "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行，单位 M）、专属页面渠道摘要/分页检索账号明细/节点与出口维度小时趋势图/按出口去重确认同步/结构化体检）",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
@@ -19,6 +19,7 @@
     "usage-panel.js",
     "usage-panel-data.js",
     "page-service.mjs",
+    "binding-history.mjs",
     "zen-page.html",
     "zen-page.js",
     "zen-dashboard.html",

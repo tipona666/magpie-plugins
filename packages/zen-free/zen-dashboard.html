@@ -51,6 +51,12 @@
   .head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
   .head b { font-size: 13px; font-weight: 650; }
   .head span { color: var(--muted); font-size: 11px; }
+  .dim-pick { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .dims { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); }
+  .dims button { padding: 3px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; }
+  .dims button.active { background: var(--accent); color: var(--accent-fg, #fff); }
+  .group-pick { max-width: 240px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); color: var(--fg); font-size: 10px; }
+  .group-pick[hidden] { display: none; }
   .sum { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 12px; }
   .sum b { font-size: 30px; font-weight: 650; letter-spacing: -.03em; line-height: 1.1; }
   .sum span { color: var(--muted); font-size: 11px; }
@@ -143,7 +149,18 @@
   </section>
 
   <section class="card">
-    <div class="head"><b id="chartTitle">今日 Token</b><span id="day"></span></div>
+    <div class="head">
+      <b id="chartTitle">今日 Token</b>
+      <div class="dim-pick">
+        <div class="dims" id="dimTabs">
+          <button type="button" data-dim="all" class="active">全部</button>
+          <button type="button" data-dim="node">代理节点</button>
+          <button type="button" data-dim="exit">出口 IP</button>
+        </div>
+        <select class="group-pick" id="groupPick" hidden aria-label="选择节点或出口"></select>
+      </div>
+      <span id="day"></span>
+    </div>
     <div class="sum"><b id="total">0M</b><span id="unit">tokens</span></div>
     <div class="chart-wrap" id="chartWrap">
       <svg class="chart-svg" id="chart" viewBox="0 0 1000 180" preserveAspectRatio="none" role="img"></svg>
