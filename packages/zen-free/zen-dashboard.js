@@ -21,6 +21,7 @@
   let allAccountData = { accounts: [] };
   let proxyRows = [];
   let dim = "all";
+  let tableMode = "node";
   let selectedKey = "";
   let currentUsage = null;
   let filteredRows = [];
@@ -137,6 +138,11 @@
   function renderAccountPage() {
     const start = (page - 1) * PAGE_SIZE;
     const shown = filteredRows.slice(start, start + PAGE_SIZE);
+    const showAccounts = filteredRows.some((g) => g.users.length > 1);
+    const table = $("accounts").closest("table");
+    table.classList.toggle("no-accounts", !showAccounts);
+    $("colAccounts").style.display = showAccounts ? "" : "none";
+    $("thAccounts").style.display = showAccounts ? "" : "none";
     $("accounts").replaceChildren(...shown.map((a) => {
       const tr = document.createElement("tr");
       const primary = document.createElement("td");
@@ -180,7 +186,7 @@
         }
       };
       act.append(btn);
-      tr.append(primary, secondary, mid, status, accounts, act);
+      tr.append(primary, secondary, mid, status, ...(showAccounts ? [accounts] : []), act);
       return tr;
     }));
     const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
@@ -208,13 +214,14 @@
     $("pageInfo").textContent = say(`Page ${page} of ${pages}`, `第 ${page} / ${pages} 页`);
     $("prevPage").disabled = page <= 1;
     $("nextPage").disabled = page >= pages;
-    $("acctFound").textContent = filteredRows.length === accountRows.length
-      ? say(`${accountRows.length} accounts`, `${accountRows.length} 个账号`)
-      : say(`${filteredRows.length} of ${accountRows.length}`, `${filteredRows.length} / ${accountRows.length}`);
+    const totalGroups = groupAccountRows().length;
+    $("acctFound").textContent = filteredRows.length === totalGroups
+      ? say(`${totalGroups} groups`, `${totalGroups} 个分组`)
+      : say(`${filteredRows.length} of ${totalGroups}`, `${filteredRows.length} / ${totalGroups}`);
   }
 
   function groupAccountRows() {
-    const byExit = dim === "exit";
+    const byExit = tableMode === "exit";
     const groups = new Map();
     for (const a of accountRows) {
       const primary = String((byExit ? a.exitIp : a.proxy) || (byExit ? "未知出口" : "未知节点"));
@@ -249,10 +256,12 @@
 
   function drawAccounts(d = {}) {
     accountRows = Array.isArray(d.accounts) ? d.accounts.slice() : [];
-    const nodes = new Set(accountRows.map((a) => a.proxy).filter(Boolean)).size;
+    const unitKey = tableMode === "exit" ? "exitIp" : "proxy";
+    const units = new Set(accountRows.map((a) => a[unitKey]).filter(Boolean)).size;
+    const unit = tableMode === "exit" ? (zh ? "出口" : "egress") : (zh ? "节点" : "nodes");
     $("accountCounts").textContent = zh
-      ? `账号 ${d.total ?? accountRows.length} · 节点 ${nodes} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
-      : `${d.total ?? accountRows.length} accounts · ${nodes} nodes · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
+      ? `账号 ${d.total ?? accountRows.length} · ${unit} ${units} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
+      : `${d.total ?? accountRows.length} accounts · ${units} ${unit} · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
     filterAccounts();
   }
 
@@ -289,9 +298,15 @@
 
   function words() {
     $("title").textContent = say("Zen Usage Board", "Zen 用量面板");
-    $("accountsTitle").textContent = say("Node usage", "节点用量");
-    $("thPrimary").textContent = dim === "exit" ? say("Exit address", "出口 IP") : say("Proxy node", "代理节点");
-    $("thSecondary").textContent = dim === "exit" ? say("Proxy node", "代理节点") : say("Exit address", "出口地址");
+    $("accountsTitle").textContent = tableMode === "exit"
+      ? say("Egress usage", "出口用量")
+      : say("Node usage", "节点用量");
+    for (const b of $("tableModes").querySelectorAll("button")) {
+      b.textContent = b.dataset.mode === "node" ? say("By node", "节点聚合") : say("By egress", "出口地址聚合");
+      b.classList.toggle("active", b.dataset.mode === tableMode);
+    }
+    $("thPrimary").textContent = tableMode === "exit" ? say("Exit address", "出口 IP") : say("Proxy node", "代理节点");
+    $("thSecondary").textContent = tableMode === "exit" ? say("Proxy node", "代理节点") : say("Exit address", "出口地址");
     $("thToday").textContent = say("Today", "今日");
     $("thStatus").textContent = say("Status", "状态");
     $("thAccounts").textContent = say("Accounts (carriers)", "账号（载体）");
@@ -485,11 +500,20 @@
     if (!b || b.dataset.dim === dim) return;
     dim = b.dataset.dim;
     selectedKey = "";
+    if (dim === "node" || dim === "exit") tableMode = dim;
     for (const x of $("dimTabs").querySelectorAll("button")) x.classList.toggle("active", x === b);
     words();
+    filterAccounts();
     refresh();
   };
   $("groupPick").onchange = (event) => { selectedKey = event.target.value; refresh(); };
+  $("tableModes").onclick = (event) => {
+    const b = event.target.closest("button[data-mode]");
+    if (!b || b.dataset.mode === tableMode) return;
+    tableMode = b.dataset.mode;
+    words();
+    filterAccounts();
+  };
   $("acctSearch").oninput = filterAccounts;
   $("prevPage").onclick = () => { if (page > 1) { page--; renderAccountPage(); } };
   $("nextPage").onclick = () => { if (page * PAGE_SIZE < filteredRows.length) { page++; renderAccountPage(); } };
