@@ -22,7 +22,7 @@
 | `subscription-logs.mjs`、`subscription-logs.test.mjs` | 新增 | 最近 24 小时订阅轮询/刷新/轮转/重试日志、并发安全写入与清理、凭据脱敏和错误不影响调度。 |
 | `page-service.mjs`、`page-service.test.mjs`、`zen-dashboard.html`、`zen-dashboard.js` | 修改 | 用量面板增加订阅日志，提供搜索、操作/结果筛选、分页和节点/槽位变更详情。 |
 | `provider.mjs` | 修改 | 移除 `auth.single: true`；新增五种免密钥登录/管理方式（单选代理 + 按代理列表一键批量生成 + 从外部文件/文本直接导入 + 从 Clash 订阅链接导入 + 按订阅分组管理 Clash 订阅）；新增原生 `auth.import` / `auth.importFrom(s)`、`auth.same`、卡片实时代理/订阅到期与流量展示及按订阅作用域的 `rotate-clash` / `refresh-clash` / `remove-clash`（带原生确认弹窗）/ `sync-proxies` 卡片操作；新增多账号共享模型发现协调器（`discoverForAccount`）；按账号作用域隔离 `sessionID`。 |
-| `package.json` | 修改 | 包名改为 `@tipona666/opencode-zen-free-auth`，版本号 `0.5.0`，在 `files` 中加入 `magpie-proxies.mjs`、`clash-subscriptions.mjs` 与 `UPSTREAM.md`，并补充 `upstream` 溯源字段。 |
+| `package.json` | 修改 | 包名改为 `@superhuangzy/opencode-zen-free-auth`，版本号 `0.21.0`，在 `files` 中加入 `magpie-proxies.mjs`、`clash-subscriptions.mjs` 与 `UPSTREAM.md`，并补充 `upstream` 溯源字段。 |
 | `keyless.test.mjs` | 修改 | 适配多账号免密钥登录方式的断言（无 `single: true`，五种 `keyless` 登录/管理方式与 `auth.import` 导出）。 |
 | `multi-account.test.mjs` | 新增 | 覆盖多账号、单选/批量代理绑定、外部文件/字符串解析与导入、原生 `auth.import`、多账号共享模型发现、卡片同步、凭据脱敏与按账号会话隔离的单元测试。 |
 | `clash-subscriptions.test.mjs` | 新增 | 覆盖 Clash YAML/Base64/JSON 解析、过期时间与流量解析、节点过滤、真实 HTTP/SOCKS5 代理测活、多订阅固定槽位原地轮转、卡片到期/流量展示与定期调度的单元测试。 |
