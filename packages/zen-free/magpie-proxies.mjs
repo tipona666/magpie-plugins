@@ -257,7 +257,7 @@ function hasCustomEndpoint(providerEntry) {
   );
 }
 
-export function resolveMagpieProviderId(providersData, pluginProviderId = "opencode-zen-free") {
+export function resolveMagpieProviderId(providersData, pluginProviderId = "zen-free-multi") {
   const list = Array.isArray(providersData?.providers) ? providersData.providers : [];
   const collision = list.find(
     (item) => item?.id === pluginProviderId && hasCustomEndpoint(item),
@@ -265,7 +265,7 @@ export function resolveMagpieProviderId(providersData, pluginProviderId = "openc
   return collision ? `${pluginProviderId}-plugin` : pluginProviderId;
 }
 
-export function readAccountProxies(magpieDir, pluginProviderId = "opencode-zen-free") {
+export function readAccountProxies(magpieDir, pluginProviderId = "zen-free-multi") {
   if (!magpieDir) return { magpieProviderId: pluginProviderId, providerProxy: "", accountProxies: {} };
   const { data } = readJsonFileForRead(join(magpieDir, "providers.json"));
   const magpieProviderId = resolveMagpieProviderId(data, pluginProviderId);
@@ -283,7 +283,7 @@ export function readAccountProxies(magpieDir, pluginProviderId = "opencode-zen-f
   return { magpieProviderId, providerProxy, accountProxies };
 }
 
-export function bindAccountProxies(magpieDir, bindings, pluginProviderId = "opencode-zen-free") {
+export function bindAccountProxies(magpieDir, bindings, pluginProviderId = "zen-free-multi") {
   if (!magpieDir || !Array.isArray(bindings) || bindings.length === 0) return false;
   const providersPath = join(magpieDir, "providers.json");
   let doc;
@@ -330,7 +330,7 @@ export function bindAccountProxies(magpieDir, bindings, pluginProviderId = "open
   return true;
 }
 
-export function unbindAccountProxies(magpieDir, accountNames, pluginProviderId = "opencode-zen-free") {
+export function unbindAccountProxies(magpieDir, accountNames, pluginProviderId = "zen-free-multi") {
   if (!magpieDir || !Array.isArray(accountNames) || accountNames.length === 0) return false;
   const providersPath = join(magpieDir, "providers.json");
   if (!existsSync(providersPath)) return false;
@@ -396,7 +396,7 @@ export function sanitizeAccountLabel(raw) {
     .slice(0, 80);
 }
 
-export function readZenFreeAccounts(magpieDir, pluginProviderId = "opencode-zen-free") {
+export function readZenFreeAccounts(magpieDir, pluginProviderId = "zen-free-multi") {
   if (!magpieDir) return [];
   const { data } = readJsonFileForRead(join(magpieDir, "plugin-auth.json"));
   if (!data) return [];
@@ -526,7 +526,7 @@ export function sameZenFreeAccount(now, was) {
   return undefined;
 }
 
-export function describeAccountProxy(magpieDir, auth, pluginProviderId = "opencode-zen-free") {
+export function describeAccountProxy(magpieDir, auth, pluginProviderId = "zen-free-multi") {
   const accountName = authAccountName(auth);
   const lowerName = accountName.toLowerCase();
   const { accountProxies, providerProxy } = readAccountProxies(magpieDir, pluginProviderId);
@@ -647,7 +647,7 @@ export async function removeAccountsFromMagpie({
   magpieDir,
   client,
   isMagpieHost = false,
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   currentSlot = "",
   slotKeys = [],
 }) {
@@ -680,7 +680,7 @@ export async function syncProxyAccounts({
   scope = "all",
   proxyRefs = [],
   returnPrimary = false,
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
 }) {
   if (!magpieDir) {
     return {
@@ -1190,7 +1190,7 @@ export async function importExternalProxies({
   isMagpieHost = false,
   currentSlot = "",
   persistMode = "method",
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
 }) {
   const { entries, errors } = parseImportedProxies(texts);
   if (entries.length === 0) {

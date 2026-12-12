@@ -37,7 +37,7 @@ test("lists only live free models with supported protocols and excludes retired 
     "zero-cost",
   ]);
   assert.equal(models["coder-free"].free, true);
-  assert.equal(models["coder-free"].providerID, "opencode-zen-free");
+  assert.equal(models["coder-free"].providerID, "zen-free-multi");
   assert.deepEqual(models["coder-free"].limit, { context: 200000, input: 160000, output: 32000 });
   assert.equal(models["coder-free"].capabilities.input.image, true);
   assert.equal(models["coder-free"].capabilities.toolcall, true);

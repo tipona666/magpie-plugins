@@ -2,14 +2,14 @@
 
 基于社区版 `zen-free` 插件二开，为 [Magpie](https://usemagpie.ai) 和 [OpenCode](https://opencode.ai) 提供 OpenCode Zen 免费模型接入，并新增**多账号池**与 **Magpie IP 代理绑定**能力（支持单选代理或按 Magpie 代理列表一键批量生成账号）。
 
-- **Provider ID**：`opencode-zen-free`
+- **Provider ID**：`zen-free-multi`
 - **上游仓库**：[`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`@magpie-community/opencode-zen-free-auth@0.1.35`，Commit `b2116249fa2b843a919626d4f7477f96e194b24f`）
 - **上游追踪与差异说明**：详见 [UPSTREAM.md](./UPSTREAM.md)
 
 ## 相对上游的新增特性
 
 1. **多账号池与会话隔离**
-   - 移除上游的 `auth.single: true` 限制，支持在 Magpie 中维护多个 `opencode-zen-free` 账号，配合 Magpie 的轮询/负载均衡、单账号并发（默认 `maxConcurrency: 2`）与 429 自动故障转移，突破单 IP 频控。
+   - 移除上游的 `auth.single: true` 限制，支持在 Magpie 中维护多个 `zen-free-multi` 账号，配合 Magpie 的轮询/负载均衡、单账号并发（默认 `maxConcurrency: 2`）与 429 自动故障转移，突破单 IP 频控。
    - 按账号作用域隔离生成的 `x-opencode-session` 与链路追踪头（`b3` / `traceparent`），防止一个 IP 触发 429 后故障转移到下一个 IP 时复用被限流的会话 ID。
 2. **多账号共享模型发现优化（解决 20+ 代理账号并发超时）**
    - Zen Free 的模型列表为公开目录、所有账号一致。当 Magpie 并发查询 20+ 个代理账号时，插件会自动协调为一次共享探测（错峰并发探测 + 跨健康代理自动故障转移 + 记忆上次健康代理优先直通 + 60 秒共享缓存），不再为每个账号各自拉取 3 个接口（避免并发下载约 6.9 MB 的 `models.dev/api.json` 导致慢代理集体 `context deadline exceeded`）。
@@ -27,7 +27,7 @@
    - **方式 5：管理已导入的 Clash 订阅（按订阅分组查看 / 扩缩槽位 / 轮转刷新 / 删除）**：
      - 一览全部已保存订阅的到期时间、剩余流量、可用节点数、槽位数与轮转周期。
      - 支持对**单个订阅**在线修改名称（同步重命名全部槽位并迁移 `providers.json`）、调整固定槽位数（调大自动补建、调小自动裁剪多余槽位并解绑代理）、修改过滤词或轮转间隔、单独轮转/刷新测活，以及**一键删除整个订阅及其全部槽位账号**。
-   - **Magpie 原生「从文件导入账号…」与 CLI 导入**：实现了 `auth.import`，可直接在 Magpie 桌面端/Web 端账号菜单点击「从文件导入账号…」（支持选 `.txt`/`.json` 文件或多行文本框粘贴），或使用命令 `magpie accounts import opencode-zen-free <代理文件> --yes`。
+   - **Magpie 原生「从文件导入账号…」与 CLI 导入**：实现了 `auth.import`，可直接在 Magpie 桌面端/Web 端账号菜单点击「从文件导入账号…」（支持选 `.txt`/`.json` 文件或多行文本框粘贴），或使用命令 `magpie accounts import zen-free-multi <代理文件> --yes`。
 4. **实时代理展示、卡片今日 Token + 专属页面小时图、按渠道级操作与凭据安全**
    - 每个账号行实时显示当前在 Magpie 中生效的代理名称、脱敏地址或 Clash 订阅节点与延迟（如 `订阅A · US-01 (180ms) · 可用 24/30 · 到期 2027-01-25`）；卡片标题已经写明供应商，状态行不再重复 `OpenCode Zen Free`，把宽度留给节点与 429/到期。
    - 账号卡片按 Magpie 的本地自然日显示今日 Token：**每个账号一行 `Token`**，数字以 M 为单位，例如 `Token　3.52M tokens`；今天没有调用显示 `0M tokens`。这里只有实际用量，没有额度/上限/百分比——Zen 不公开每个账号的总额度，插件不再用 30 天用量估算。该行是标记为 `aside` 的文本窗口，不参与路由或账号上限。数据只读 Magpie 自己的 `usage.jsonl`（按 `providerAccount` 匹配账号），15 秒缓存、只读文件尾部 64 MB，不保存 prompt、不发网络请求；统计口径与 Magpie「用量」页的 Tokens 一致（`in + out + cache_read + cache_write`）。
@@ -85,10 +85,10 @@
 magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free
 
 # 交互式添加账号（单选代理 / 按 Magpie 代理批量生成 / 从外部文件或文本导入）
-magpie plugin login opencode-zen-free
+magpie plugin login zen-free-multi
 
 # 或直接使用 Magpie 原生命令从外部代理文件批量导入（不修改全局代理）
-magpie accounts import opencode-zen-free ~/proxies.txt --yes
+magpie accounts import zen-free-multi ~/proxies.txt --yes
 ```
 
 或在 Magpie 桌面端操作：

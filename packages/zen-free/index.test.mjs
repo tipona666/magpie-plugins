@@ -462,10 +462,10 @@ test("registers without overwriting user config and enables public access withou
   const { plugin } = await fixture(t);
   const cfg = {};
   await plugin.config(cfg);
-  assert.equal(cfg.provider["opencode-zen-free"].name, "OpenCode Zen Free");
-  cfg.provider["opencode-zen-free"].name = "My name";
+  assert.equal(cfg.provider["zen-free-multi"].name, "OpenCode Zen Free");
+  cfg.provider["zen-free-multi"].name = "My name";
   await plugin.config(cfg);
-  assert.equal(cfg.provider["opencode-zen-free"].name, "My name");
+  assert.equal(cfg.provider["zen-free-multi"].name, "My name");
   assert.deepEqual(await plugin.auth.methods[0].authorize(), { type: "success", key: "public" });
   assert.deepEqual(await plugin.auth.loader(async () => undefined), {});
   await assert.rejects(
@@ -780,7 +780,7 @@ test("the offline list is the free models Zen lists now, none it retired (#1883)
   const { plugin, state } = await fixture(t);
   const cfg = {};
   await plugin.config(cfg);
-  for (const id of retiredSince) assert.equal(cfg.provider["opencode-zen-free"].models[id], undefined, id);
+  for (const id of retiredSince) assert.equal(cfg.provider["zen-free-multi"].models[id], undefined, id);
   state.modelsStatus = 503;
   state.catalogStatus = 503;
   const fallback = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
@@ -831,7 +831,7 @@ test("chat headers are scoped to this provider and retain the conversation sessi
   await plugin["chat.headers"]({ model: { providerID: "other" }, sessionID: "s1" }, out);
   assert.deepEqual(out.headers, {});
   await plugin["chat.headers"](
-    { model: { providerID: "opencode-zen-free" }, sessionID: "s1" },
+    { model: { providerID: "zen-free-multi" }, sessionID: "s1" },
     out,
   );
   assert.equal(out.headers["x-session-id"], "s1");

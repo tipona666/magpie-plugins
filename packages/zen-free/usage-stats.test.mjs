@@ -29,7 +29,7 @@ function localStamp(day, hour, minute = 0) {
 
 function line(extra = {}) {
   return JSON.stringify({
-    provider: "opencode-zen-free",
+    provider: "zen-free-multi",
     providerAccount: ACCOUNT,
     t: localStamp("2026-12-11", 10),
     model: "deepseek-v4.1-flash-free",
@@ -69,7 +69,7 @@ test("reads today's tokens per account and makes one text row", () => {
   try {
     const stats = readAccountTokenUsage(dir, "[igg] #03", {
       now: NOW,
-      provider: "opencode-zen-free",
+      provider: "zen-free-multi",
     });
     assert.ok(stats);
     assert.equal(stats.accountName, ACCOUNT);
@@ -96,7 +96,7 @@ test("one account is one usage line with no percentage or bar", () => {
   try {
     const stats = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW,
-      provider: "opencode-zen-free",
+      provider: "zen-free-multi",
     });
     assert.ok(stats);
     const windows = tokenUsageWindows(stats, { now: NOW });
@@ -118,7 +118,7 @@ test("a day with no calls still shows 0M instead of a zero-over-zero bar", () =>
   try {
     const stats = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW,
-      provider: "opencode-zen-free",
+      provider: "zen-free-multi",
     });
     assert.ok(stats);
     assert.equal(stats.today.total, 0);
@@ -143,7 +143,7 @@ test("a provider's hourly totals come from all accounts in the local day", () =>
     line({ provider: "other-provider", in: 999_000_000 }),
   ]);
   try {
-    const stats = channelTokenStats(dir, { now: NOW, provider: "opencode-zen-free" });
+    const stats = channelTokenStats(dir, { now: NOW, provider: "zen-free-multi" });
     assert.ok(stats);
     assert.equal(stats.day, "2026-12-11");
     assert.equal(stats.accounts, 2);
@@ -163,11 +163,11 @@ test("no usage log means no token rows, not an error", () => {
   const dir = mkdtempSync(join(tmpdir(), "zen-free-no-usage-"));
   try {
     assert.equal(
-      readAccountTokenUsage(dir, ACCOUNT, { now: NOW, provider: "opencode-zen-free" }),
+      readAccountTokenUsage(dir, ACCOUNT, { now: NOW, provider: "zen-free-multi" }),
       null,
     );
     assert.deepEqual(tokenUsageWindows(null, { now: NOW }), []);
-    assert.equal(channelTokenStats(dir, { now: NOW, provider: "opencode-zen-free" }), null);
+    assert.equal(channelTokenStats(dir, { now: NOW, provider: "zen-free-multi" }), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -179,7 +179,7 @@ test("the 15 second cache can be cleared after new calls arrive", () => {
   try {
     const first = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW,
-      provider: "opencode-zen-free",
+      provider: "zen-free-multi",
     });
     assert.equal(first.today.total, 120);
     writeFileSync(
@@ -188,13 +188,13 @@ test("the 15 second cache can be cleared after new calls arrive", () => {
     );
     const cached = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW + 1000,
-      provider: "opencode-zen-free",
+      provider: "zen-free-multi",
     });
     assert.equal(cached.today.total, 120);
     clearUsageStatsCache();
     const fresh = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW + 1000,
-      provider: "opencode-zen-free",
+      provider: "zen-free-multi",
     });
     assert.equal(fresh.today.total, 1120);
   } finally {

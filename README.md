@@ -8,7 +8,7 @@
 
 | 插件目录 | Provider ID | 二开增强内容 | 上游仓库 | Magpie 安装命令 |
 | --- | --- | --- | --- | --- |
-| [`zen-free`](packages/zen-free) | `opencode-zen-free` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、从 Clash 订阅链接导入 HTTP/SOCKS5 节点（含过期与流量展示、测活建号、固定槽位定期轮转、按订阅分组命名与扩缩容/一键删除管理）、多账号共享模型发现防超时、多账号会话隔离、出口 IP 去重（按出口而非按节点建槽位）、429 冷却记忆与卡片展示（仅记录，不参与调度）、卡片今日 Token（每账号一行 `Token`，单位 M）+ 专属页面渠道摘要/分页检索账号明细/按小时 Token 图与同步/体检（读取 Magpie usage.jsonl 只读）、探活重试与失败暂停（探活失败或请求连续失败经确认后立即退出请求/轮转）、离线体检报告（卡片 + CLI） | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free` |
+| [`zen-free`](packages/zen-free) | `zen-free-multi` | 多账号池、单选绑定 Magpie IP 代理、按 Magpie 代理列表一键批量生成账号、从外部文件/文本直接导入代理（不写入全局代理）、从 Clash 订阅链接导入 HTTP/SOCKS5 节点（含过期与流量展示、测活建号、固定槽位定期轮转、按订阅分组命名与扩缩容/一键删除管理）、多账号共享模型发现防超时、多账号会话隔离、出口 IP 去重（按出口而非按节点建槽位）、429 冷却记忆与卡片展示（仅记录，不参与调度）、卡片今日 Token（每账号一行 `Token`，单位 M）+ 专属页面渠道摘要/分页检索账号明细/按小时 Token 图与同步/体检（读取 Magpie usage.jsonl 只读）、探活重试与失败暂停（探活失败或请求连续失败经确认后立即退出请求/轮转）、离线体检报告（卡片 + CLI） | [`magpie-community/plugins/packages/zen-free`](https://github.com/magpie-community/plugins/tree/main/packages/zen-free)（`0.1.35` @ `b2116249fa`）· [上游追踪](packages/zen-free/UPSTREAM.md) | `magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free` |
 
 ## 安装方式（`pkg-<名称>` 分支直装）
 
@@ -19,12 +19,12 @@ Magpie 通过 `github:<owner>/<repo>[#ref]` 安装插件时，需要分支根目
 - 直接在命令行安装或更新：
   ```sh
   magpie plugin add github:superhuangzy/magpie-plugins#pkg-zen-free
-  magpie plugin login opencode-zen-free
+  magpie plugin login zen-free-multi
   ```
 - 或在 Magpie 桌面端：**插件（Plugins）→ 发现（Discover）**（保持右上角搜索框为空），滚动到页面最底部 **「已有想装的？」** 输入框，粘贴 `github:superhuangzy/magpie-plugins#pkg-zen-free` 点击安装。
 - 后续升级到新版本：在桌面端 **插件 → 已安装** 点击更新，或在终端执行 `magpie plugin update`。
 
-> 提示：如果你之前安装过社区单账号版 `@magpie-community/opencode-zen-free-auth`，建议先在 Magpie 中禁用或卸载它，或在偏好设置中选择 `@superhuangzy/opencode-zen-free-auth` 作为 `opencode-zen-free` 的服务插件。
+> 提示：如果你之前安装过社区单账号版 `@magpie-community/opencode-zen-free-auth`，建议先在 Magpie 中禁用或卸载它，或在偏好设置中选择 `@superhuangzy/zen-free-multi-auth` 作为 `zen-free-multi` 的服务插件。
 
 ## 日常维护与上游追踪
 

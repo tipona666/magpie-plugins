@@ -487,7 +487,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
     rotateEveryMin: "30",
   });
   assert.equal(resA.type, "success");
-  host.savePrimary("opencode-zen-free", resA);
+  host.savePrimary("zen-free-multi", resA);
 
   // settings.json global proxies must stay completely untouched!
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), initialSettings);
@@ -584,7 +584,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
     rotateEveryMin: "0",
   });
   assert.equal(resB.type, "success");
-  host.savePrimary("opencode-zen-free#exp01", resB);
+  host.savePrimary("zen-free-multi#exp01", resB);
   assert.equal(readClashSubscriptions(dir).length, 2);
 
   const expiredUsage = describeClashSubscriptionUsage(dir, { metadata: resB.metadata });
@@ -618,7 +618,7 @@ test("Clash subscription method 4 creates fixed slots, displays expiry & traffic
     rotateEveryMin: "45",
   });
   assert.equal(growRes.type, "success");
-  host.savePrimary("opencode-zen-free#grow", growRes);
+  host.savePrimary("zen-free-multi#grow", growRes);
   const subAAccountsGrown = readZenFreeAccounts(dir).filter(
     (a) => a.auth.metadata?.clashSubId === subRecord.id,
   );
@@ -735,7 +735,7 @@ test("Clash subscriptions enforce strict 1-to-1 unique node allocation across ma
     rotateEveryMin: "60",
   });
   assert.equal(imp.type, "success");
-  host.savePrimary("opencode-zen-free", imp);
+  host.savePrimary("zen-free-multi", imp);
   const subId = readClashSubscriptions(dir)[0].id;
   assert.equal(readZenFreeAccounts(dir).length, 4);
   const bound1 = Object.values(readAccountProxies(dir).accountProxies);
@@ -821,7 +821,7 @@ test("import spreads slots over distinct egress IPs, records each slot exit IP, 
     slotCount: 4,
     client: host.input.client,
     isMagpieHost: true,
-    currentSlot: "opencode-zen-free",
+    currentSlot: "zen-free-multi",
     probeNode: async (_ref) => ({ ok: true, latencyMs: 100 }),
     exitIpProbe: async (ref) => ({ ok: true, ip: exitIpByPort[new URL(ref).port], latencyMs: 30 }),
   });
@@ -845,7 +845,7 @@ test("import spreads slots over distinct egress IPs, records each slot exit IP, 
     magpieDir: dir,
     client: host.input.client,
     isMagpieHost: true,
-    currentSlot: "opencode-zen-free",
+    currentSlot: "zen-free-multi",
   });
   assert.equal(rotated.ok, true);
   const slots = readClashSubscriptions(dir)[0].slots;
