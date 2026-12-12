@@ -248,10 +248,7 @@
     pick.hidden = dim === "all";
     if (dim === "all") return;
     const groups = Array.isArray(d.groups) ? d.groups : [];
-    if (!groups.some((g) => g.key === selectedKey)) {
-      selectedKey = groups[0]?.key || "";
-      return;
-    }
+    if (!groups.some((g) => g.key === selectedKey)) selectedKey = groups[0]?.key || "";
     pick.replaceChildren(...groups.map((g) => {
       const opt = document.createElement("option");
       opt.value = g.key;
@@ -291,11 +288,9 @@
       const params = new URLSearchParams({ dim });
       if (selectedKey) params.set("key", selectedKey);
       const d = await api(`api/usage?${params}`);
+      const wanted = selectedKey;
       renderGroupPick(d);
-      if (dim !== "all" && d.groups?.length && !d.groups.some((g) => g.key === selectedKey)) {
-        selectedKey = d.groups[0].key;
-        return await refresh();
-      }
+      if (dim !== "all" && d.groups?.length && wanted !== selectedKey) return await refresh();
       currentUsage = d;
       draw(d);
       applyAccountFilter();
