@@ -49,7 +49,7 @@ import {
   summarizeClashSubscription,
   updateClashSubscriptionSettings,
 } from "./clash-subscriptions.mjs";
-import { readAccountTokenUsage, tokenUsageWindows } from "./usage-stats.mjs";
+import { readAccountTokenUsage, refreshTokenPanelData, tokenUsageWindows } from "./usage-stats.mjs";
 import {
   accountHealth,
   cooldownText,
@@ -2248,6 +2248,12 @@ async function server(_input, options = {}) {
         ).trim();
         const tokenStats = readAccountTokenUsage(magpieDir, accountName, { provider: PROVIDER });
         const tokenWindows = tokenUsageWindows(tokenStats);
+        // Magpie reads usage() once per account. Refresh the Usage page's
+        // hourly panel from the same cached log read; only a real host has
+        // the magpie.account API, so tests never touch the panel data file.
+        if (isMagpieHost && typeof _input?.magpie?.account === "function") {
+          refreshTokenPanelData(magpieDir, { provider: PROVIDER });
+        }
         const ownSubId =
           typeof auth?.metadata?.clashSubId === "string" ? auth.metadata.clashSubId.trim() : "";
         if (ownSubId) void triggerClashMaintenance();

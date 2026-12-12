@@ -1,7 +1,7 @@
 {
   "name": "@tipona666/opencode-zen-free-auth",
-  "version": "0.11.0",
-  "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行）+ 全账号渠道合计、体检报告）",
+  "version": "0.12.0",
+  "description": "OpenCode Zen 免费模型插件（多账号池、Magpie 代理绑定、Clash 订阅轮转、探活重试与失败暂停、出口 IP 去重与 429 冷却、卡片今日 Token（每账号一行，单位 M）、Usage 页按小时 Token 图、体检报告）",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
@@ -15,6 +15,8 @@
     "proxy-health.mjs",
     "doctor.mjs",
     "usage-stats.mjs",
+    "usage-panel.html",
+    "usage-panel-data.js",
     "models.mjs",
     "stream.mjs",
     "tool-response.mjs",
@@ -34,5 +36,16 @@
     "syncedAt": "2026-12-11"
   },
   "scripts": { "test": "bun test" },
-  "magpie": { "icon": "https://opencode.ai/favicon-v3.ico", "maxConcurrency": 2 }
+  "magpie": {
+    "icon": "https://opencode.ai/favicon-v3.ico",
+    "maxConcurrency": 2,
+    "panels": [
+      {
+        "slot": "usage",
+        "file": "usage-panel.html",
+        "title": "Zen Free hourly tokens",
+        "titles": { "zh": "OpenCode Zen Free 今日 Token", "zh-TW": "OpenCode Zen Free 今日 Token" }
+      }
+    ]
+  }
 }
