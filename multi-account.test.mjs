@@ -48,7 +48,7 @@ function makeFakeHost(magpieDir, initialAuth = {}) {
     auth: {
       async set({ path: p, body }) {
         const id = p?.id;
-        const slot = id === "opencode-zen-free" && currentSlot ? currentSlot : id;
+        const slot = id === "zen-free-multi" && currentSlot ? currentSlot : id;
         const all = JSON.parse(readFileSync(authPath, "utf8"));
         all[slot] = body;
         writeFileSync(authPath, JSON.stringify(all, null, 2) + "\n");
@@ -62,7 +62,7 @@ function makeFakeHost(magpieDir, initialAuth = {}) {
     worktree: magpieDir,
     client,
     magpie: {
-      account: (provider) => (provider === "opencode-zen-free" ? currentSlot : provider),
+      account: (provider) => (provider === "zen-free-multi" ? currentSlot : provider),
       cardActions: true,
     },
   };
@@ -82,9 +82,9 @@ function makeFakeHost(magpieDir, initialAuth = {}) {
     async runApiSignIn(hooks, methodIndex, inputs) {
       const allBefore = this.readAuth();
       const slot =
-        !("opencode-zen-free" in allBefore)
-          ? "opencode-zen-free"
-          : `opencode-zen-free#${Math.random().toString(36).slice(2, 8)}`;
+        !("zen-free-multi" in allBefore)
+          ? "zen-free-multi"
+          : `zen-free-multi#${Math.random().toString(36).slice(2, 8)}`;
       currentSlot = slot;
       const result = await hooks.auth.methods[methodIndex].authorize(inputs);
       if (result.type !== "success") return result;
@@ -93,7 +93,7 @@ function makeFakeHost(magpieDir, initialAuth = {}) {
       all[slot] = saved;
       // Simplified settle() using hooks.auth.same
       const others = Object.keys(all).filter(
-        (k) => k !== slot && (k === "opencode-zen-free" || k.startsWith("opencode-zen-free#")),
+        (k) => k !== slot && (k === "zen-free-multi" || k.startsWith("zen-free-multi#")),
       );
       for (const k of others) {
         if (hooks.auth.same(saved, all[k]) === true) {
@@ -233,7 +233,7 @@ test("single-account flow lists Magpie proxies dynamically, creates account, and
   const providersDoc = host.readProviders();
   assert.equal(providersDoc.groups[0].id, "g1", "unrelated providers.json sections preserved");
   assert.equal(providersDoc.providers[0].key, "sk-keep", "other providers preserved");
-  const zenEntry = providersDoc.providers.find((p) => p.id === "opencode-zen-free");
+  const zenEntry = providersDoc.providers.find((p) => p.id === "zen-free-multi");
   assert.deepEqual(zenEntry.accountProxies, {
     "us-1": "@pxus",
     "us-1 #2": "@pxus",
@@ -328,7 +328,7 @@ test("batch generation preserves an existing legacy bare public account without 
     },
   });
   const host = makeFakeHost(dir, {
-    "opencode-zen-free": { type: "api", key: "public" },
+    "zen-free-multi": { type: "api", key: "public" },
   });
   const hooks = await ZenFreePlugin(host.input);
   const res = await host.runApiSignIn(hooks, 1, { scope: "all" });
@@ -336,7 +336,7 @@ test("batch generation preserves an existing legacy bare public account without 
 
   const authAll = host.readAuth();
   assert.equal(Object.keys(authAll).length, 3);
-  assert.deepEqual(authAll["opencode-zen-free"], { type: "api", key: "public" });
+  assert.deepEqual(authAll["zen-free-multi"], { type: "api", key: "public" });
   assert.deepEqual(readAccountProxies(dir).accountProxies, {
     "node-a": "@px1",
     "node-b": "@px2",
@@ -367,7 +367,7 @@ test("usage shows live proxy label from providers.json and the page's sync-proxi
 
   // Add first account manually
   await host.runApiSignIn(hooks, 0, { proxy: "@px1", name: "Tokyo-1" });
-  const auth1 = host.readAuth()["opencode-zen-free"];
+  const auth1 = host.readAuth()["zen-free-multi"];
 
   const u1 = await hooks.auth.usage(async () => auth1);
   assert.equal(u1.plan, "Tokyo-1");
@@ -381,7 +381,7 @@ test("usage shows live proxy label from providers.json and the page's sync-proxi
   assert.equal(u2.plan, "Osaka-2");
 
   // Run sync-proxies from the plugin page -> creates missing proxy account (px1 since Tokyo-1 moved to px2!)
-  host.setCurrentSlot("opencode-zen-free");
+  host.setCurrentSlot("zen-free-multi");
   const act = await hooks.auth.action(async () => auth1, {}, { id: "sync-proxies" });
   assert.match(act.message, /Added 1 proxy account/);
   assert.equal(Object.keys(host.readAuth()).length, 2);
@@ -391,15 +391,15 @@ test("usage shows live proxy label from providers.json and the page's sync-proxi
   });
 });
 
-test("providers.json collision with custom opencode-zen-free endpoint writes to opencode-zen-free-plugin", (t) => {
+test("providers.json collision with custom zen-free-multi endpoint writes to zen-free-multi-plugin", (t) => {
   const dir = makeMagpieDir(t, {
     providers: {
-      providers: [{ id: "opencode-zen-free", chat: "https://custom.example/v1" }],
+      providers: [{ id: "zen-free-multi", chat: "https://custom.example/v1" }],
     },
   });
   bindAccountProxies(dir, [{ accountName: "US-1", proxyRef: "@px1" }]);
   const info = readAccountProxies(dir);
-  assert.equal(info.magpieProviderId, "opencode-zen-free-plugin");
+  assert.equal(info.magpieProviderId, "zen-free-multi-plugin");
   assert.deepEqual(info.accountProxies, { "us-1": "@px1" });
 });
 

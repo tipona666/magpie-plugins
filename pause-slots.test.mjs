@@ -33,7 +33,7 @@ function writeSubs(dir, sub) {
 function slot(index, nodeName, extra = {}) {
   return {
     index,
-    slotKey: index === 1 ? "opencode-zen-free" : `opencode-zen-free#0${index}`,
+    slotKey: index === 1 ? "zen-free-multi" : `zen-free-multi#0${index}`,
     accountName: index === 1 ? "[T]" : `[T] #0${index}`,
     nodeName,
     proxyId: `p${index}`,
@@ -199,19 +199,19 @@ test("refresh pauses a dead slot and removes its account while keeping its metad
     nodes: [node("A"), node("B"), node("C")],
   });
   const accounts = {
-    "opencode-zen-free": {
+    "zen-free-multi": {
       type: "api",
       key: "public",
       accountId: "[T]",
       metadata: { clashSubId: "s1", clashSlotIndex: 1 },
     },
-    "opencode-zen-free#02": {
+    "zen-free-multi#02": {
       type: "api",
       key: "public",
       accountId: "[T] #02",
       metadata: { clashSubId: "s1", clashSlotIndex: 2 },
     },
-    "opencode-zen-free#03": {
+    "zen-free-multi#03": {
       type: "api",
       key: "public",
       accountId: "[T] #03",
@@ -241,7 +241,7 @@ test("refresh pauses a dead slot and removes its account while keeping its metad
   assert.equal(updated.slots[1].attempts, 1);
 
   const keys = readZenFreeAccounts(dir).map((account) => account.slotKey);
-  assert.deepEqual(keys, ["opencode-zen-free", "opencode-zen-free#03"]);
+  assert.deepEqual(keys, ["zen-free-multi", "zen-free-multi#03"]);
 });
 
 test("two request failures pause a node immediately, but only when a control node answers", async (t) => {
@@ -259,13 +259,13 @@ test("two request failures pause a node immediately, but only when a control nod
     join(dir, "plugin-auth.json"),
     JSON.stringify(
       {
-        "opencode-zen-free": {
+        "zen-free-multi": {
           type: "api",
           key: "public",
           accountId: "[T]",
           metadata: { clashSubId: "s1", clashSlotIndex: 1 },
         },
-        "opencode-zen-free#02": {
+        "zen-free-multi#02": {
           type: "api",
           key: "public",
           accountId: "[T] #02",
@@ -323,7 +323,7 @@ test("two request failures pause a node immediately, but only when a control nod
   assert.match(updated.slots[1].lastError, /request failed: ECONNRESET/);
   assert.deepEqual(
     readZenFreeAccounts(dir).map((account) => account.slotKey),
-    ["opencode-zen-free"],
+    ["zen-free-multi"],
   );
 
   // Recover it, then show that a global outage (control node also down) does
@@ -376,19 +376,19 @@ test("rotation keeps a paused slot out of service and removes only its account",
     join(dir, "plugin-auth.json"),
     JSON.stringify(
       {
-        "opencode-zen-free": {
+        "zen-free-multi": {
           type: "api",
           key: "public",
           accountId: "[T]",
           metadata: { clashSubId: "s1", clashSlotIndex: 1 },
         },
-        "opencode-zen-free#02": {
+        "zen-free-multi#02": {
           type: "api",
           key: "public",
           accountId: "[T] #02",
           metadata: { clashSubId: "s1", clashSlotIndex: 2 },
         },
-        "opencode-zen-free#03": {
+        "zen-free-multi#03": {
           type: "api",
           key: "public",
           accountId: "[T] #03",
@@ -413,7 +413,7 @@ test("rotation keeps a paused slot out of service and removes only its account",
     ],
   );
   const keys = readZenFreeAccounts(dir).map((account) => account.slotKey);
-  assert.deepEqual(keys, ["opencode-zen-free", "opencode-zen-free#03"]);
+  assert.deepEqual(keys, ["zen-free-multi", "zen-free-multi#03"]);
 });
 
 test("retry pauses on failure and restores the same account on success", async (t) => {
@@ -461,12 +461,12 @@ test("retry pauses on failure and restores the same account on success", async (
   after = readClashSubscriptions(dir)[0];
   assert.equal(isPausedSlot(after.slots[1]), false);
   assert.equal(after.slots[1].attempts, 0);
-  assert.equal(after.slots[1].slotKey, "opencode-zen-free#02");
+  assert.equal(after.slots[1].slotKey, "zen-free-multi#02");
   assert.equal(after.slots[1].accountName, "[T] #02");
-  const account = readZenFreeAccounts(dir).find((item) => item.slotKey === "opencode-zen-free#02");
+  const account = readZenFreeAccounts(dir).find((item) => item.slotKey === "zen-free-multi#02");
   assert.ok(account);
   assert.equal(account.accountName, "[T] #02");
   const raw = JSON.parse(readFileSync(join(dir, "providers.json"), "utf8"));
-  const entry = raw.providers.find((item) => item.id === "opencode-zen-free");
+  const entry = raw.providers.find((item) => item.id === "zen-free-multi");
   assert.equal(entry.accountProxies["[t] #02"], "http://127.0.0.1:B");
 });

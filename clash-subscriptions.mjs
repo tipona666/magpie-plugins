@@ -1289,7 +1289,7 @@ export function readClashSubscriptions(magpieDir) {
   return mergeSyncedClashSubscriptions(readStoredClashSubscriptions(magpieDir), readZenFreeAccounts(magpieDir), { authReadable: !!auth.data });
 }
 
-export async function reconcileClashSubscriptionSync({ magpieDir, client, isMagpieHost = false, currentSlot = "", pluginProviderId = "opencode-zen-free" }) {
+export async function reconcileClashSubscriptionSync({ magpieDir, client, isMagpieHost = false, currentSlot = "", pluginProviderId = "zen-free-multi" }) {
   if (!magpieDir) return;
   const accounts = readZenFreeAccounts(magpieDir, pluginProviderId);
   const subs = readClashSubscriptions(magpieDir);
@@ -1458,7 +1458,7 @@ export async function noteClashRequestFailure({
   client,
   isMagpieHost = false,
   currentSlot = "",
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   now = Date.now(),
 }) {
   const index = Number(slotIndex) || 0;
@@ -1611,7 +1611,7 @@ async function applySlotsToMagpie({
   returnPrimary = false,
   pruneExcess = false,
   renameSlots = false,
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   now = Date.now(),
 }) {
   const existing = readZenFreeAccounts(magpieDir, pluginProviderId);
@@ -1851,7 +1851,7 @@ export async function importOrUpdateClashSubscription({
   isMagpieHost = false,
   currentSlot = "",
   returnPrimary = false,
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   signal,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
@@ -2002,7 +2002,7 @@ export async function updateClashSubscriptionSettings({
   isMagpieHost = false,
   currentSlot = "",
   returnPrimary = false,
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   signal,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
@@ -2142,7 +2142,7 @@ export async function deleteClashSubscription({
   client,
   isMagpieHost = false,
   currentSlot = "",
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
 }) {
   if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。" };
   const allSubs = readClashSubscriptions(magpieDir);
@@ -2265,7 +2265,7 @@ async function rotateClashSubscriptionsImpl({
   client,
   isMagpieHost = false,
   currentSlot = "",
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   now = Date.now(),
 }) {
   if (!magpieDir) return { ok: false, error: "未检测到 Magpie 配置目录。" };
@@ -2368,7 +2368,7 @@ async function refreshClashSubscriptionsImpl({
   client,
   isMagpieHost = false,
   currentSlot = "",
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   signal,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,
@@ -2578,7 +2578,7 @@ async function retryPausedClashSlotsImpl({
   client,
   isMagpieHost = false,
   currentSlot = "",
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   signal,
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeNode = probeProxyNode,
@@ -2693,7 +2693,7 @@ async function maintainDueClashSubscriptionsImpl({
   baseURL = "https://opencode.ai/inference/v1",
   client,
   isMagpieHost = false,
-  pluginProviderId = "opencode-zen-free",
+  pluginProviderId = "zen-free-multi",
   now = Date.now(),
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   probeConcurrency = DEFAULT_PROBE_CONCURRENCY,

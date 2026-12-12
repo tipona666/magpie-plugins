@@ -37,8 +37,8 @@ function makeSub(overrides = {}) {
       { name: "US-Dead", healthy: false, latencyMs: 0, lastError: "HTTP 503" },
     ],
     slots: [
-      { index: 1, slotKey: "opencode-zen-free", accountName: "[住宅订阅A] #01", nodeName: "US-01", exitIp: "203.0.113.7", latencyMs: 120 },
-      { index: 2, slotKey: "opencode-zen-free#ab12cd34", accountName: "[住宅订阅A] #02", nodeName: "JP-01", exitIp: "198.51.100.4", latencyMs: 180 },
+      { index: 1, slotKey: "zen-free-multi", accountName: "[住宅订阅A] #01", nodeName: "US-01", exitIp: "203.0.113.7", latencyMs: 120 },
+      { index: 2, slotKey: "zen-free-multi#ab12cd34", accountName: "[住宅订阅A] #02", nodeName: "JP-01", exitIp: "198.51.100.4", latencyMs: 180 },
     ],
     lastRefreshedAt: now - 13 * 3600_000,
     lastRotatedAt: now - 70 * 60_000,
