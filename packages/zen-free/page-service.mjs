@@ -20,7 +20,7 @@ const moduleDir = typeof import.meta.dir === "string" ? import.meta.dir : dirnam
 
 // The host loads the plugin once, but a host can answer many hooks. Keep one
 // listener per host process; a host restart ends it with the process.
-const state = (globalThis.__zenFreePageService ??= { server: null, port: 0, started: false });
+const state = (globalThis.__zenFreePageService ??= { server: null, port: 0, started: false, appOrigin: "" });
 
 function headers() {
   return {
@@ -76,10 +76,11 @@ function portOf(value) {
   return Number.isInteger(n) && n > 0 && n < 65_536 ? n : DEFAULT_PORT;
 }
 
-// The plugin host is told the gateway it belongs to. A CLI host may have no
-// gateway yet; the desktop default is only a fallback for the row refresh.
+// The plugin page passes the window origin when it redirects here: that is
+// the app API address for /api/usage/quotas/refresh. MAGPIE_ADDR is the
+// gateway, a different port, so it must not be used for this route.
 function magpieBase() {
-  const raw = String(process.env.MAGPIE_ADDR || "127.0.0.1:3430");
+  const raw = String(state.appOrigin || process.env.MAGPIE_APP_ADDR || "http://127.0.0.1:3430");
   const url = new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
   if (url.hostname === "0.0.0.0" || url.hostname === "::") url.hostname = "127.0.0.1";
   return url.origin;
@@ -140,6 +141,8 @@ export function startZenPageService({ magpieDir, input, options = {} }) {
     }
     try {
       if (url.pathname === "/") {
+        const app = url.searchParams.get("app") || "";
+        if (/^https?:\/\/[^/]+/i.test(app)) state.appOrigin = new URL(app).origin;
         const body = readFileSync(join(moduleDir, "zen-dashboard.html"), "utf8");
         res.writeHead(200, { ...dashboardHeaders(), "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(body) });
         return void res.end(body);
