@@ -30,14 +30,20 @@
   .axis span { font-size: 10px; color: #999; }
   .axis span:last-child { text-align: right; }
   .note { margin: 10px 0 0; color: #999; font-size: 11px; }
-  .acct-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto 28px; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid rgba(128,128,128,.16); }
-  .acct-row:first-child { border-top: 0; }
-  .acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .acct-mid { color: #888; font-size: 11px; white-space: nowrap; }
-  .acct-status { color: #888; font-size: 11px; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .acct-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 6px; }
+  .acct-tools input { flex: 1; max-width: 260px; font: inherit; font-size: 11px; padding: 4px 8px; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: transparent; color: inherit; }
+  .acct-found { color: #888; font-size: 11px; }
+  .acct-table { width: 100%; max-width: 760px; border-collapse: collapse; table-layout: fixed; }
+  .acct-table th, .acct-table td { padding: 4px 6px; border-top: 1px solid rgba(128,128,128,.16); font-size: 11px; line-height: 1.3; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-table th { color: #888; font-weight: 500; }
+  .acct-table td.num { width: 84px; text-align: right; }
+  .acct-table td.status { width: 170px; }
+  .acct-table td.act { width: 34px; text-align: right; }
   .acct-status.cooling { color: #d88; }
   .acct-status.paused { color: #c66; }
-  .acct-refresh { width: 28px; height: 26px; padding: 0; line-height: 1; }
+  .acct-refresh { width: 24px; height: 22px; padding: 0; line-height: 1; }
+  .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 11px; }
+  .pager button { min-width: 28px; padding: 2px 8px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button { font: inherit; padding: 6px 12px; border: 1px solid rgba(128,128,128,.3); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
   button:hover { border-color: #4f8cff; }
@@ -51,14 +57,22 @@
 <div class="sub" id="sub">今日 Token · 按本地小时统计 · 不估算总额度</div>
 <section class="card">
   <div class="head"><b id="chartTitle">今日 Token</b><span id="day"></span></div>
-  <div class="sum"><b id="total">0M</b><span id="unit">tokens</span><span id="accounts"></span></div>
+  <div class="sum"><b id="total">0M</b><span id="unit">tokens</span></div>
   <div class="chart" id="chart" role="img"></div>
   <div class="axis" id="axis"></div>
   <p class="note" id="note">数据来自 Magpie 的 usage.jsonl；每个账号只统计当天实际用量。</p>
 </section>
 <section class="card">
   <div class="head"><b id="accountsTitle">渠道账号</b><span id="accountCounts">账号 0 · 限流 0 · 暂停 0 · 可用 0</span></div>
-  <div id="accounts"></div>
+  <div class="acct-tools">
+    <input id="acctSearch" type="search" placeholder="搜索账号 / 状态…">
+    <span class="acct-found" id="acctFound"></span>
+  </div>
+  <table class="acct-table">
+    <thead><tr><th id="thAccount">账号</th><th id="thToday" class="num">今日</th><th id="thStatus">状态</th><th></th></tr></thead>
+    <tbody id="accounts"></tbody>
+  </table>
+  <div class="pager"><button type="button" id="prevPage">‹</button><span id="pageInfo"></span><button type="button" id="nextPage">›</button></div>
 </section>
 <section class="card">
   <div class="row">

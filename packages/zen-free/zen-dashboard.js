@@ -6,7 +6,11 @@
   const q = new URLSearchParams(location.search);
   const zh = ["zh", "zh-TW"].includes(q.get("lang"));
   const say = (en, cn) => zh ? cn : en;
+  const PAGE_SIZE = 10;
   let timer = 0;
+  let accountRows = [];
+  let filteredRows = [];
+  let page = 1;
 
   function fmt(n) {
     const v = Math.max(0, Number(n) || 0);
@@ -54,35 +58,32 @@
     $("day").textContent = d.day || "";
     $("total").textContent = fmt(d.total ?? hours.reduce((a, b) => a + b, 0));
     $("unit").textContent = say("tokens today", "今日 Token");
-    $("accounts").textContent = d.accounts ? say(`· ${d.accounts} accounts`, `· ${d.accounts} 个账号`) : "";
   }
 
-  function drawAccounts(d = {}) {
-    const rows = Array.isArray(d.accounts) ? d.accounts : [];
-    $("accountCounts").textContent = zh
-      ? `账号 ${d.total ?? rows.length} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
-      : `${d.total ?? rows.length} accounts · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
-    $("accounts").replaceChildren(...rows.map((a) => {
-      const row = document.createElement("div");
-      row.className = "acct-row";
-      const name = document.createElement("span");
-      name.className = "acct-name";
+  function renderAccountPage() {
+    const start = (page - 1) * PAGE_SIZE;
+    const shown = filteredRows.slice(start, start + PAGE_SIZE);
+    $("accounts").replaceChildren(...shown.map((a) => {
+      const tr = document.createElement("tr");
+      const name = document.createElement("td");
       name.textContent = a.name || a.slotKey || "";
       name.title = name.textContent;
-      const mid = document.createElement("span");
-      mid.className = "acct-mid";
+      const mid = document.createElement("td");
+      mid.className = "num";
       mid.textContent = fmt(a.today);
-      const status = document.createElement("span");
-      status.className = `acct-status ${a.status || ""}`;
+      const status = document.createElement("td");
+      status.className = `status acct-status ${a.status || ""}`;
       status.textContent = a.detail || "";
       status.title = status.textContent;
-      const refresh = document.createElement("button");
-      refresh.type = "button";
-      refresh.className = "acct-refresh";
-      refresh.textContent = "↻";
-      refresh.title = say("Refresh this account", "刷新此账号");
-      refresh.onclick = async () => {
-        refresh.disabled = true;
+      const act = document.createElement("td");
+      act.className = "act";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "acct-refresh";
+      btn.textContent = "↻";
+      btn.title = say("Refresh this account", "刷新此账号");
+      btn.onclick = async () => {
+        btn.disabled = true;
         try {
           const r = await api(`api/refresh?user=${encodeURIComponent(a.user || a.name)}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
           if (r.error) throw new Error(r.error);
@@ -90,12 +91,38 @@
         } catch (error) {
           $("status").textContent = error.message;
         } finally {
-          refresh.disabled = false;
+          btn.disabled = false;
         }
       };
-      row.append(name, mid, status, refresh);
-      return row;
+      act.append(btn);
+      tr.append(name, mid, status, act);
+      return tr;
     }));
+    const pages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+    page = Math.min(page, pages);
+    $("pageInfo").textContent = `${page} / ${pages}`;
+    $("prevPage").disabled = page <= 1;
+    $("nextPage").disabled = page >= pages;
+    $("acctFound").textContent = filteredRows.length === accountRows.length
+      ? say(`${accountRows.length} accounts`, `${accountRows.length} 个账号`)
+      : say(`${filteredRows.length} of ${accountRows.length}`, `${filteredRows.length} / ${accountRows.length}`);
+  }
+
+  function filterAccounts() {
+    const term = String($("acctSearch").value || "").trim().toLowerCase();
+    filteredRows = term
+      ? accountRows.filter((a) => [a.name, a.user, a.detail, a.status].some((v) => String(v || "").toLowerCase().includes(term)))
+      : accountRows.slice();
+    page = 1;
+    renderAccountPage();
+  }
+
+  function drawAccounts(d = {}) {
+    accountRows = Array.isArray(d.accounts) ? d.accounts.slice() : [];
+    $("accountCounts").textContent = zh
+      ? `账号 ${d.total ?? accountRows.length} · 限流 ${d.cooling ?? 0} · 暂停 ${d.paused ?? 0} · 可用 ${d.available ?? 0}`
+      : `${d.total ?? accountRows.length} accounts · ${d.cooling ?? 0} limited · ${d.paused ?? 0} paused · ${d.available ?? 0} available`;
+    filterAccounts();
   }
 
   async function refreshAccounts() {
@@ -108,6 +135,10 @@
 
   function words() {
     $("accountsTitle").textContent = say("Channel accounts", "渠道账号");
+    $("thAccount").textContent = say("Account", "账号");
+    $("thToday").textContent = say("Today", "今日");
+    $("thStatus").textContent = say("Status", "状态");
+    $("acctSearch").placeholder = say("Search account / status…", "搜索账号 / 状态…");
     $("sub").textContent = say("Today's tokens by local hour, with no guessed quota", "今日 Token 按本地小时统计，不估算总额度");
     $("chartTitle").textContent = say("Today's tokens", "今日 Token");
     $("note").textContent = say("From Magpie's usage.jsonl; only actual use counts.", "数据来自 Magpie 的 usage.jsonl；只统计实际用量。");
@@ -153,11 +184,14 @@
   }
 
   words();
+  $("acctSearch").oninput = filterAccounts;
+  $("prevPage").onclick = () => { if (page > 1) { page--; renderAccountPage(); } };
+  $("nextPage").onclick = () => { if (page * PAGE_SIZE < filteredRows.length) { page++; renderAccountPage(); } };
   $("sync").onclick = sync;
   $("doctor").onclick = doctor;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { if (timer) { clearInterval(timer); timer = 0; } }
-    else { refresh(); if (!timer) timer = setInterval(refresh, 5000); }
+    else { refresh(); refreshAccounts(); if (!timer) timer = setInterval(() => { refresh(); refreshAccounts(); }, 5000); }
   });
   refresh();
   refreshAccounts();
