@@ -6,6 +6,14 @@
   const q = new URLSearchParams(location.search);
   const zh = ["zh", "zh-TW"].includes(q.get("lang"));
   const say = (en, cn) => zh ? cn : en;
+  try {
+    const t = JSON.parse(q.get("theme") || "{}");
+    const root = document.documentElement.style;
+    if (t.dark) root.setProperty("color-scheme", "dark");
+    for (const [from, to] of [["fg", "--fg"], ["fg-2", "--fg2"], ["muted", "--muted"], ["faint", "--faint"], ["line", "--line"], ["accent", "--accent"], ["font", "--font"]]) {
+      if (t[from]) root.setProperty(to, String(t[from]));
+    }
+  } catch {}
   const PAGE_SIZE = 10;
   let timer = 0;
   let accountRows = [];
@@ -174,7 +182,8 @@
     b.disabled = true;
     $("status").textContent = say("Reading local state…", "正在读取本地状态…");
     try {
-      $("report").textContent = await api(`api/doctor?lang=${zh ? "zh" : "en"}`);
+      const report = await api(`api/doctor?lang=${zh ? "zh" : "en"}`);
+      $("report").textContent = report || "";
       $("status").textContent = "";
     } catch (error) {
       $("status").textContent = error.message;
