@@ -23,7 +23,7 @@ const moduleDir = typeof import.meta.dir === "string" ? import.meta.dir : dirnam
 
 // The host loads the plugin once, but a host can answer many hooks. Keep one
 // listener per host process; a host restart ends it with the process.
-const state = (globalThis.__zenFreePageService ??= { server: null, port: 0, started: false });
+const state = (globalThis.__zenFreePageService ??= { server: null, port: 0, started: false, magpieDir: "", input: {} });
 
 function headers() {
   return {
@@ -121,11 +121,11 @@ export function pageServicePort(options = {}) {
   return portOf(options?.port ?? DEFAULT_PORT);
 }
 
-export function startZenPageService({ magpieDir, input, options = {} }) {
-  if (state.started) return state.port;
+export function startZenPageService({ magpieDir, input = {}, options = {} }) {
   const port = pageServicePort(options);
-  const currentSlot =
-    typeof input?.magpie?.account === "function" ? input.magpie.account(PROVIDER) : "";
+  state.magpieDir = magpieDir || state.magpieDir || process.cwd();
+  if (input && Object.keys(input).length > 0) state.input = input;
+  if (state.started) return state.port;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
     if (req.method === "OPTIONS") {
@@ -145,17 +145,17 @@ export function startZenPageService({ magpieDir, input, options = {} }) {
       }
       if (url.pathname === "/api/ping") return json(res, 200, { ok: true });
       if (url.pathname === "/api/usage" && req.method === "GET") {
-        refreshTokenPanelData(magpieDir, { provider: PROVIDER });
-        const stats = channelTokenStats(magpieDir, { provider: PROVIDER });
+        refreshTokenPanelData(state.magpieDir, { provider: PROVIDER });
+        const stats = channelTokenStats(state.magpieDir, { provider: PROVIDER });
         return json(res, 200, stats ?? { day: "", total: 0, hours: new Array(24).fill(0), accounts: 0 });
       }
       if (url.pathname === "/api/accounts" && req.method === "GET") {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
-        return json(res, 200, accountSummary(magpieDir, lang));
+        return json(res, 200, accountSummary(state.magpieDir, lang));
       }
       if (url.pathname === "/api/refresh" && req.method === "POST") {
         const user = String(url.searchParams.get("user") || "").trim();
-        const known = accountSummary(magpieDir, "en").accounts.some((a) => a.user === user);
+        const known = accountSummary(state.magpieDir, "en").accounts.some((a) => a.user === user);
         if (!user || !known) return json(res, 400, { error: "unknown account" });
         // The app API needs a browser sign-in cookie the service cannot
         // have; magpie's own CLI reads the same card without one.
@@ -170,12 +170,14 @@ export function startZenPageService({ magpieDir, input, options = {} }) {
       }
       if (url.pathname === "/api/doctor" && req.method === "GET") {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
-        return text(res, 200, formatDoctorReport(buildDoctorReport(magpieDir), lang));
+        return text(res, 200, formatDoctorReport(buildDoctorReport(state.magpieDir), lang));
       }
       if (url.pathname === "/api/sync" && req.method === "POST") {
+        const currentSlot =
+          typeof state.input?.magpie?.account === "function" ? state.input.magpie.account(PROVIDER) : "";
         const synced = await syncProxyAccounts({
-          magpieDir,
-          client: input?.client,
+          magpieDir: state.magpieDir,
+          client: state.input?.client,
           isMagpieHost: true,
           currentSlot,
           scope: "all",

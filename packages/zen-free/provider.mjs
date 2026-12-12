@@ -64,6 +64,14 @@ import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
 import { collapseResponse } from "./stream.mjs";
 import { guardToolResponse } from "./tool-response.mjs";
 
+// The dashboard's service must listen as soon as the plugin host loads the
+// module: opening the page does not necessarily call any provider hook, so
+// waiting for server() left the page with no service after a host restart.
+// MAGPIE_EXE is set only by a real Magpie host, never by the unit tests.
+if (process.env.MAGPIE_ADDR && process.env.MAGPIE_EXE) {
+  startZenPageService({ magpieDir: process.cwd(), input: {}, options: {} });
+}
+
 // Zen's free models answer only at the inference API since mid-October
 // 2026: the same request OpenCode 1.19.0 sends answers 403 FreeTierError
 // at /zen/v1 and 200 here, and models.dev gives OpenCode this URL. A model

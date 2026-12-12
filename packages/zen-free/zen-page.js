@@ -17,7 +17,8 @@
   const raw = service || `http://127.0.0.1:${Number(opts.port) || 34897}`;
   const base = new URL(raw, location.href).href.replace(/\/+$/, "");
   const lang = String(theme.lang || "en");
-  const params = new URLSearchParams({ lang });
+  // A fresh query also defeats any cached dashboard from an older version.
+  const params = new URLSearchParams({ lang, v: String(Date.now()) });
   try {
     params.set("theme", JSON.stringify({ dark: !!theme.dark, ...(theme.tokens || {}) }));
   } catch {}
