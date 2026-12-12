@@ -14,7 +14,7 @@ import { PROVIDER } from "./models.mjs";
 import { authAccountScope, describeAccountProxy, readMagpieProxies, readZenFreeAccounts, syncProxyAccounts } from "./magpie-proxies.mjs";
 import { isPausedSlot, readClashSubscriptions } from "./clash-subscriptions.mjs";
 import { accountHealth, coolingScopes, cooldownText, cooldownTextZh, readHealth } from "./proxy-health.mjs";
-import { buildDoctorReport, formatDoctorReport } from "./doctor.mjs";
+import { buildDoctorReport, doctorFindingText, formatDoctorReport } from "./doctor.mjs";
 import { accountTokenStats, channelTokenStats, refreshTokenPanelData } from "./usage-stats.mjs";
 
 const DEFAULT_PORT = 34897;
@@ -77,6 +77,57 @@ function text(res, status, value) {
 function portOf(value) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 && n < 65_536 ? n : DEFAULT_PORT;
+}
+
+function proxyOptions(magpieDir, lang = "en") {
+  const isZh = lang === "zh" || lang === "zh-TW";
+  const { proxies } = readMagpieProxies(magpieDir);
+  const ipByHost = new Map();
+  for (const sub of readClashSubscriptions(magpieDir)) {
+    for (const node of sub.nodes || []) {
+      if (!node?.healthy || !node.exitIp || !node.bindingProxyRef) continue;
+      try {
+        ipByHost.set(new URL(node.bindingProxyRef).hostname, String(node.exitIp));
+      } catch {}
+    }
+  }
+  const rows = proxies.map((p) => {
+    let host = "";
+    try { host = p.url ? new URL(p.url).hostname : ""; } catch {}
+    const exitIp = ipByHost.get(host) || "";
+    return {
+      id: p.id,
+      ref: p.ref,
+      name: p.name,
+      address: host,
+      exitIp,
+      isGroup: !!p.isGroup,
+      memberCount: Number(p.memberCount) || 0,
+      dedupeKey: exitIp || host || p.id,
+    };
+  });
+  const seen = new Set();
+  for (const row of rows) {
+    row.defaultSelected = !seen.has(row.dedupeKey);
+    seen.add(row.dedupeKey);
+  }
+  return {
+    proxies: rows,
+    defaults: rows.filter((r) => r.defaultSelected).length,
+    label: isZh ? "默认仅勾选去重后的代理" : "Only deduplicated proxies are selected by default",
+  };
+}
+
+async function jsonBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 64 * 1024) break;
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return {}; }
 }
 
 function accountSummary(magpieDir, lang = "en") {
@@ -170,6 +221,10 @@ export function startZenPageService({ magpieDir, input = {}, options = {} }) {
         const stats = channelTokenStats(state.magpieDir, { provider: PROVIDER });
         return json(res, 200, stats ?? { day: "", total: 0, hours: new Array(24).fill(0), accounts: 0 });
       }
+      if (url.pathname === "/api/proxies" && req.method === "GET") {
+        const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
+        return json(res, 200, proxyOptions(state.magpieDir, lang));
+      }
       if (url.pathname === "/api/accounts" && req.method === "GET") {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
         return json(res, 200, accountSummary(state.magpieDir, lang));
@@ -193,7 +248,17 @@ export function startZenPageService({ magpieDir, input = {}, options = {} }) {
         const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
         return text(res, 200, formatDoctorReport(buildDoctorReport(state.magpieDir), lang));
       }
+      if (url.pathname === "/api/doctor-json" && req.method === "GET") {
+        const lang = url.searchParams.get("lang") === "zh" ? "zh" : "en";
+        const report = buildDoctorReport(state.magpieDir);
+        return json(res, 200, {
+          ...report,
+          findings: report.findings.map((f) => ({ ...f, text: doctorFindingText(f, lang) })),
+        });
+      }
       if (url.pathname === "/api/sync" && req.method === "POST") {
+        const body = await jsonBody(req);
+        const proxyRefs = Array.isArray(body.proxies) ? body.proxies.map(String).filter(Boolean) : [];
         const currentSlot =
           typeof state.input?.magpie?.account === "function" ? state.input.magpie.account(PROVIDER) : "";
         const synced = await syncProxyAccounts({
@@ -202,6 +267,7 @@ export function startZenPageService({ magpieDir, input = {}, options = {} }) {
           isMagpieHost: true,
           currentSlot,
           scope: "all",
+          proxyRefs,
           returnPrimary: false,
           pluginProviderId: PROVIDER,
         });

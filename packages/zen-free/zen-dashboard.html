@@ -31,10 +31,22 @@
   .head-actions button:hover { border-color: var(--accent); }
   .head-actions button:disabled { opacity: .5; cursor: default; }
   .status { color: var(--muted); font-size: 11px; max-width: 520px; }
-  .report { margin: 0 0 12px; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word;
-    border: 1px solid var(--line); border-radius: 10px; background: var(--pane);
-    font: 11px/1.5 ui-monospace, Consolas, monospace; color: var(--fg2); }
-  .report:empty { display: none; }
+  .report-card[hidden] { display: none; }
+  .report-stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .stat { min-width: 84px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--pane); }
+  .stat b { display: block; font-size: 15px; line-height: 1.2; }
+  .stat span { color: var(--muted); font-size: 10px; }
+  .report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }
+  .report-sub { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); }
+  .report-sub b { font-size: 11px; }
+  .report-sub .meta { color: var(--muted); font-size: 10px; margin-top: 4px; line-height: 1.6; }
+  .findings { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+  .findings li { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.5; }
+  .findings .badge { flex: none; min-width: 34px; text-align: center; padding: 1px 5px; border-radius: 5px; font-size: 9px; border: 1px solid var(--line); }
+  .findings .error .badge { color: #f28b82; border-color: rgba(242,139,130,.5); }
+  .findings .warn .badge { color: #f2b544; border-color: rgba(242,181,68,.5); }
+  .findings .info .badge { color: var(--muted); }
+  .findings .ok { color: var(--muted); }
   .card { border: 1px solid var(--line); border-radius: 12px; background: var(--pane); padding: 14px 16px; margin-bottom: 12px; }
   .head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
   .head b { font-size: 13px; font-weight: 650; }
@@ -42,12 +54,17 @@
   .sum { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 12px; }
   .sum b { font-size: 30px; font-weight: 650; letter-spacing: -.03em; line-height: 1.1; }
   .sum span { color: var(--muted); font-size: 11px; }
-  .chart { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); align-items: end; gap: 3px; height: 104px;
-    border-bottom: 1px solid var(--line); background: linear-gradient(to top, var(--line) 1px, transparent 1px) 0 0 / 100% 25%; }
-  .col { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; min-width: 0; }
-  .bar { width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--accent); opacity: .85; }
-  .val { height: 13px; margin-top: 2px; font-size: 9px; line-height: 13px; text-align: center; color: var(--muted); overflow: hidden; white-space: nowrap; }
-  .axis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 3px; }
+  .chart-wrap { position: relative; height: 168px; margin-top: 4px; border-bottom: 1px solid var(--line); }
+  .chart-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .chart-grid { stroke: var(--line); stroke-dasharray: 3 5; stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .chart-area { fill: var(--accent); opacity: .12; }
+  .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .chart-guide { stroke: var(--muted); stroke-dasharray: 3 4; stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0; }
+  .chart-dot { fill: var(--accent); stroke: var(--pane, transparent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; }
+  .chart-tooltip { position: absolute; left: 0; top: 0; transform: translate(-50%, -115%); padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--card, var(--pane)); color: var(--fg); font-size: 10px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; z-index: 2; }
+  .chart-tooltip.on, .chart-guide.on, .chart-dot.on { opacity: 1; }
+  .axis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 6px; }
   .axis span { font-size: 10px; color: var(--faint); }
   .axis span:last-child { text-align: right; }
   .chart-tip { min-height: 14px; margin-top: 4px; color: var(--muted); font-size: 10px; }
@@ -76,13 +93,29 @@
   .pager button:disabled { opacity: .35; cursor: default; }
   .pager .active { border-color: var(--accent); background: var(--accent-soft, var(--pane)); color: var(--accent-fg, var(--fg)); }
   .page-ellipsis { padding: 0 2px; }
+  .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.55); }
+  .modal-backdrop[hidden] { display: none; }
+  .modal { width: min(560px, 100%); max-height: min(80vh, 640px); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card, var(--pane)); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+  .modal-head, .modal-foot { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .modal-foot { border-bottom: 0; border-top: 1px solid var(--line); justify-content: flex-end; }
+  .modal-head b { font-size: 13px; }
+  .modal-note { margin: 0; padding: 10px 14px 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+  .proxy-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 14px; }
+  .proxy-tools button { padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; font-size: 10px; }
+  .proxy-tools span { color: var(--muted); font-size: 10px; margin-left: auto; }
+  .proxy-list { overflow: auto; padding: 0 14px 10px; }
+  .proxy-row { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; gap: 8px; align-items: center; padding: 6px 4px; border-top: 1px solid var(--line); font-size: 11px; }
+  .proxy-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proxy-row .meta { color: var(--muted); font-size: 10px; }
+  .proxy-row .flag { color: var(--accent); font-size: 9px; margin-left: 4px; }
+  .modal-foot button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; }
+  .modal-foot .primary { border-color: var(--accent); background: var(--accent); color: var(--accent-fg, #fff); }
   .page-summary { margin-left: 6px; }
   @media (max-width: 720px) {
     body { padding: 14px 12px 24px; }
     .card { padding: 12px; }
     .sum b { font-size: 26px; }
-    .chart { gap: 1px; height: 88px; }
-    .val { display: none; }
+    .chart-wrap { height: 132px; }
     .head-actions button { padding: 6px 10px; }
     .acct-table th, .acct-table td { padding: 5px 5px; font-size: 10px; }
     .acct-tools input { max-width: none; }
@@ -102,12 +135,20 @@
       <span class="status" id="status"></span>
     </div>
   </header>
-  <pre class="report" id="report"></pre>
+  <section class="card report-card" id="reportCard" hidden>
+    <div class="head"><b id="reportTitle">体检报告</b><span id="reportAt"></span></div>
+    <div class="report-stats" id="reportStats"></div>
+    <div class="report-grid" id="reportSubs"></div>
+    <ul class="findings" id="reportFindings"></ul>
+  </section>
 
   <section class="card">
     <div class="head"><b id="chartTitle">今日 Token</b><span id="day"></span></div>
     <div class="sum"><b id="total">0M</b><span id="unit">tokens</span></div>
-    <div class="chart" id="chart" role="img"></div>
+    <div class="chart-wrap" id="chartWrap">
+      <svg class="chart-svg" id="chart" viewBox="0 0 1000 180" preserveAspectRatio="none" role="img"></svg>
+      <div class="chart-tooltip" id="chartTooltip"></div>
+    </div>
     <div class="axis" id="axis"></div>
     <div class="chart-tip" id="chartTip"></div>
     <p class="note" id="note">数据来自 Magpie 的 usage.jsonl；每个账号只统计当天实际用量。</p>
@@ -131,6 +172,23 @@
       <span id="pageInfo" class="page-summary"></span>
     </div>
   </section>
+</div>
+<div class="modal-backdrop" id="syncModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="syncTitle">
+    <div class="modal-head"><b id="syncTitle">同步 Magpie 代理账号</b><button type="button" id="syncClose">×</button></div>
+    <p class="modal-note" id="syncNote">默认只勾选按出口地址去重后的代理；同出口只保留一个账号。</p>
+    <div class="proxy-tools">
+      <button type="button" id="proxyDefault">仅去重代理</button>
+      <button type="button" id="proxyAll">全选</button>
+      <button type="button" id="proxyNone">清空</button>
+      <span id="proxyCount"></span>
+    </div>
+    <div class="proxy-list" id="proxyList"></div>
+    <div class="modal-foot">
+      <button type="button" id="syncCancel">取消</button>
+      <button type="button" id="syncConfirm" class="primary">确认同步</button>
+    </div>
+  </div>
 </div>
 <script src="zen-dashboard.js"></script>
 </body>
