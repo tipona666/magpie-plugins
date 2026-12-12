@@ -21,6 +21,8 @@
     "page-service.mjs",
     "zen-page.html",
     "zen-page.js",
+    "zen-dashboard.html",
+    "zen-dashboard.js",
     "models.mjs",
     "stream.mjs",
     "tool-response.mjs",
