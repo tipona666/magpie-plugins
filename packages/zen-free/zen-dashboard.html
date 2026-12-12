@@ -30,6 +30,14 @@
   .axis span { font-size: 10px; color: #999; }
   .axis span:last-child { text-align: right; }
   .note { margin: 10px 0 0; color: #999; font-size: 11px; }
+  .acct-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto 28px; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid rgba(128,128,128,.16); }
+  .acct-row:first-child { border-top: 0; }
+  .acct-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-mid { color: #888; font-size: 11px; white-space: nowrap; }
+  .acct-status { color: #888; font-size: 11px; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .acct-status.cooling { color: #d88; }
+  .acct-status.paused { color: #c66; }
+  .acct-refresh { width: 28px; height: 26px; padding: 0; line-height: 1; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button { font: inherit; padding: 6px 12px; border: 1px solid rgba(128,128,128,.3); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
   button:hover { border-color: #4f8cff; }
@@ -47,6 +55,10 @@
   <div class="chart" id="chart" role="img"></div>
   <div class="axis" id="axis"></div>
   <p class="note" id="note">数据来自 Magpie 的 usage.jsonl；每个账号只统计当天实际用量。</p>
+</section>
+<section class="card">
+  <div class="head"><b id="accountsTitle">渠道账号</b><span id="accountCounts">账号 0 · 限流 0 · 暂停 0 · 可用 0</span></div>
+  <div id="accounts"></div>
 </section>
 <section class="card">
   <div class="row">
