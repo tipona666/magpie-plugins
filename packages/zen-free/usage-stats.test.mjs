@@ -6,13 +6,21 @@ import test from "node:test";
 
 import { ZenFreePlugin } from "./index.mjs";
 import {
+  channelTokenStats,
   clearUsageStatsCache,
+  formatM,
   readAccountTokenUsage,
   tokenUsageWindows,
 } from "./usage-stats.mjs";
 
 const NOW = new Date(2026, 11, 11, 22, 30, 0).getTime();
 const ACCOUNT = "[IGG] #03";
+
+function currentDay() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 function localStamp(day, hour, minute = 0) {
   const pad = (n) => String(n).padStart(2, "0");
@@ -39,18 +47,20 @@ function makeDir(lines) {
   return dir;
 }
 
-test("reads today's and the last 30 days' tokens per account and model", () => {
+test("formats token figures in millions without a cap", () => {
+  assert.equal(formatM(0), "0M");
+  assert.equal(formatM(455), "<0.001M");
+  assert.equal(formatM(3_520_000), "3.52M");
+  assert.equal(formatM(132_188_639), "132M");
+});
+
+test("reads today's tokens per account and makes one text row", () => {
   clearUsageStatsCache();
   const dir = makeDir([
     line({ in: 100, out: 20, cache_read: 30 }),
     line({ in: 50, out: 10 }),
     line({ model: "mimo-v2.6-flash-free", in: 200, out: 40, cache_write: 5 }),
-    // Old calls inside the 30-day reference: they raise the limit, never
-    // today's amount.
-    line({ t: localStamp("2026-11-12", 12), in: 1000, out: 100 }),
-    // Outside the reference, another provider, another account, or no tokens:
-    // all ignored.
-    line({ t: localStamp("2026-11-10", 12), in: 999, out: 999 }),
+    line({ t: localStamp("2026-11-20", 12), in: 1000, out: 100 }),
     line({ t: localStamp("2026-12-12", 0), in: 999, out: 999 }),
     line({ provider: "other-provider", in: 999, out: 999 }),
     line({ providerAccount: "", in: 999, out: 999 }),
@@ -64,35 +74,25 @@ test("reads today's and the last 30 days' tokens per account and model", () => {
     assert.ok(stats);
     assert.equal(stats.accountName, ACCOUNT);
     assert.deepEqual(stats.today, { in: 350, out: 70, cache: 35, total: 455 });
-    assert.deepEqual(stats.days, { in: 1350, out: 170, cache: 35, total: 1555 });
-    assert.equal(stats.models.length, 2);
-    assert.equal(stats.models[0].name, "mimo-v2.6-flash");
-    assert.equal(stats.models[0].today.total, 245);
-    assert.equal(stats.models[1].name, "deepseek-v4.1-flash");
-    assert.equal(stats.models[1].today.total, 210);
-    assert.equal(stats.models[1].days.total, 1310);
-
     const windows = tokenUsageWindows(stats, { now: NOW });
-    assert.deepEqual(windows, [
-      {
-        name: "Today",
-        amount: 455,
-        limit: 1555,
-        unit: "tokens",
-        aside: true,
-      },
-    ]);
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].name, "Today");
+    assert.equal(windows[0].text, "tokens");
+    assert.equal(windows[0].display, "<0.001M tokens");
+    assert.ok(windows[0].resetsAt);
+    assert.equal(windows[0].aside, true);
+    // No vendor allowance is known, so none of these may be sent to Magpie.
+    assert.equal(windows[0].amount, undefined);
+    assert.equal(windows[0].limit, undefined);
+    assert.equal(windows[0].used, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("one account is one counted row, ready for the all-accounts strip", () => {
+test("one account is one usage line with no percentage or bar", () => {
   clearUsageStatsCache();
-  const dir = makeDir([
-    line({ in: 10_000, out: 72 }),
-    line({ t: localStamp("2026-11-20", 12), in: 20_000, out: 100 }),
-  ]);
+  const dir = makeDir([line({ in: 10_000, out: 72 })]);
   try {
     const stats = readAccountTokenUsage(dir, ACCOUNT, {
       now: NOW,
@@ -103,18 +103,17 @@ test("one account is one counted row, ready for the all-accounts strip", () => {
     assert.equal(windows.length, 1);
     assert.deepEqual(windows[0], {
       name: "Today",
-      amount: 10_072,
-      limit: 30_172,
-      unit: "tokens",
+      text: "tokens",
+      display: "0.01M tokens",
+      resetsAt: new Date(2026, 11, 12, 0, 0, 0).toISOString(),
       aside: true,
     });
-    assert.equal(windows[0].text, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("an account with no calls today keeps a zero counted row when it has history", () => {
+test("a day with no calls still shows 0M instead of a zero-over-zero bar", () => {
   clearUsageStatsCache();
   const dir = makeDir([line({ t: localStamp("2026-11-20", 12), in: 100, out: 20 })]);
   try {
@@ -124,38 +123,37 @@ test("an account with no calls today keeps a zero counted row when it has histor
     });
     assert.ok(stats);
     assert.equal(stats.today.total, 0);
-    assert.equal(stats.days.total, 120);
     const windows = tokenUsageWindows(stats, { now: NOW });
-    assert.deepEqual(windows, [
-      {
-        name: "Today",
-        amount: 0,
-        limit: 120,
-        unit: "tokens",
-        aside: true,
-      },
-    ]);
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].display, "0M tokens");
+    assert.equal(windows[0].limit, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("an account with no calls ever still gets a zero text row", () => {
+test("a provider's hourly totals come from all accounts in the local day", () => {
   clearUsageStatsCache();
-  const dir = makeDir([line({ in: 100, out: 20 })]);
+  const dir = makeDir([
+    line({ t: localStamp("2026-12-11", 10), in: 1_000_000 }),
+    line({ t: localStamp("2026-12-11", 14), in: 2_000_000 }),
+    line({ t: localStamp("2026-12-11", 14), providerAccount: "[IGG] #04", in: 3_000_000 }),
+    line({ t: localStamp("2026-12-11", 23), in: 500_000 }),
+    line({ t: localStamp("2026-11-20", 14), in: 999_000_000 }),
+    line({ t: localStamp("2026-12-12", 0), in: 999_000_000 }),
+    line({ provider: "other-provider", in: 999_000_000 }),
+  ]);
   try {
-    const stats = readAccountTokenUsage(dir, "[IGG] #05", {
-      now: NOW,
-      provider: "opencode-zen-free",
-    });
+    const stats = channelTokenStats(dir, { now: NOW, provider: "opencode-zen-free" });
     assert.ok(stats);
-    assert.equal(stats.today.total, 0);
-    assert.equal(stats.days.total, 0);
-    const windows = tokenUsageWindows(stats, { now: NOW });
-    assert.equal(windows.length, 1);
-    assert.equal(windows[0].display, "0 tokens · in 0 / out 0");
-    assert.ok(windows[0].resetsAt);
-    assert.equal(windows[0].text, "tokens");
+    assert.equal(stats.day, "2026-12-11");
+    assert.equal(stats.accounts, 2);
+    assert.equal(stats.total, 6_500_000);
+    assert.equal(stats.hours.length, 24);
+    assert.equal(stats.hours[10], 1_000_000);
+    assert.equal(stats.hours[14], 5_000_000);
+    assert.equal(stats.hours[23], 500_000);
+    assert.equal(stats.hours.reduce((a, b) => a + b, 0), stats.total);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -170,6 +168,7 @@ test("no usage log means no token rows, not an error", () => {
       null,
     );
     assert.deepEqual(tokenUsageWindows(null, { now: NOW }), []);
+    assert.equal(channelTokenStats(dir, { now: NOW, provider: "opencode-zen-free" }), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -204,11 +203,12 @@ test("the 15 second cache can be cleared after new calls arrive", () => {
   }
 });
 
-test("the usage card includes the account's counted token rows", async () => {
+test("the usage card includes the account's token text row", async () => {
   clearUsageStatsCache();
+  const day = currentDay();
   const dir = makeDir([
-    line({ in: 100, out: 20, cache_read: 30 }),
-    line({ model: "mimo-v2.6-flash-free", in: 200, out: 40 }),
+    line({ t: `${day}T10:00:00`, in: 100, out: 20, cache_read: 30 }),
+    line({ t: `${day}T10:00:00`, model: "mimo-v2.6-flash-free", in: 200, out: 40 }),
   ]);
   try {
     const plugin = await ZenFreePlugin(
@@ -223,8 +223,9 @@ test("the usage card includes the account's counted token rows", async () => {
     }));
     assert.equal(usage.windows.length, 1);
     assert.equal(usage.windows[0].name, "Today");
-    assert.equal(usage.windows[0].amount, 390);
-    assert.equal(usage.windows[0].limit, 390);
+    assert.equal(usage.windows[0].display, "<0.001M tokens");
+    assert.equal(usage.windows[0].amount, undefined);
+    assert.equal(usage.windows[0].limit, undefined);
     assert.equal(usage.plan, "OpenCode Zen Free");
   } finally {
     rmSync(dir, { recursive: true, force: true });
