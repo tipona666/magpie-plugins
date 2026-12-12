@@ -42,12 +42,6 @@ function dayKey(ms) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
-function nextMidnight(now) {
-  const d = new Date(now);
-  d.setHours(24, 0, 0, 0);
-  return d.toISOString();
-}
-
 function tokens(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
@@ -188,16 +182,17 @@ export function readAccountTokenUsage(magpieDir, accountName, { now = Date.now()
 }
 
 // tokenUsageWindows makes the card's one row per account: today's tokens in
-// millions, with no amount/limit/used fields. Magpie shows a text row's
-// display as-is, so no cap, percentage or bar can be invented. `aside` keeps
-// it out of routing; `resetsAt` only labels the local day's end.
-export function tokenUsageWindows(stats, { now = Date.now() } = {}) {
+// millions, with no amount/limit/used/reset fields. Magpie shows a text row's
+// display as-is, so no cap, percentage or bar can be invented. The name is
+// `Token`, not the old `Today`: Magpie keeps percentage history under window
+// names, and a `Today` name would make it draw the obsolete quota curve again.
+// `aside` keeps the row out of routing.
+export function tokenUsageWindows(stats) {
   if (!stats) return [];
   return [{
-    name: "Today",
+    name: "Token",
     text: "tokens",
     display: `${formatM(stats.today?.total ?? 0)} tokens`,
-    resetsAt: nextMidnight(now),
     aside: true,
   }];
 }

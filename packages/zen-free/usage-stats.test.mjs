@@ -76,11 +76,11 @@ test("reads today's tokens per account and makes one text row", () => {
     assert.deepEqual(stats.today, { in: 350, out: 70, cache: 35, total: 455 });
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.equal(windows.length, 1);
-    assert.equal(windows[0].name, "Today");
+    assert.equal(windows[0].name, "Token");
     assert.equal(windows[0].text, "tokens");
     assert.equal(windows[0].display, "<0.001M tokens");
-    assert.ok(windows[0].resetsAt);
     assert.equal(windows[0].aside, true);
+    assert.equal(windows[0].resetsAt, undefined);
     // No vendor allowance is known, so none of these may be sent to Magpie.
     assert.equal(windows[0].amount, undefined);
     assert.equal(windows[0].limit, undefined);
@@ -102,10 +102,9 @@ test("one account is one usage line with no percentage or bar", () => {
     const windows = tokenUsageWindows(stats, { now: NOW });
     assert.equal(windows.length, 1);
     assert.deepEqual(windows[0], {
-      name: "Today",
+      name: "Token",
       text: "tokens",
       display: "0.01M tokens",
-      resetsAt: new Date(2026, 11, 12, 0, 0, 0).toISOString(),
       aside: true,
     });
   } finally {
@@ -222,7 +221,7 @@ test("the usage card includes the account's token text row", async () => {
       metadata: { name: ACCOUNT },
     }));
     assert.equal(usage.windows.length, 1);
-    assert.equal(usage.windows[0].name, "Today");
+    assert.equal(usage.windows[0].name, "Token");
     assert.equal(usage.windows[0].display, "<0.001M tokens");
     assert.equal(usage.windows[0].amount, undefined);
     assert.equal(usage.windows[0].limit, undefined);
